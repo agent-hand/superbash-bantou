@@ -56,6 +56,8 @@ function namedValue(baseEnv, name, what) {
 function tauriEnv(config, { baseEnv = process.env, targetDir } = {}) {
   const env = scrubEnv(baseEnv, config);
   env.APPLE_SIGNING_IDENTITY = codesignIdentity(config);
+  // Tauri の bundler は CI=true の時だけ dmg の Finder の段（osascript）を飛ばす。常駐の process からは Finder を制御する許可が取れず落ちる。
+  env.CI = 'true';
   if (config.updaterKeyPath) {
     env.TAURI_SIGNING_PRIVATE_KEY = config.updaterKeyPath;
     if (config.updaterKeyPasswordEnv) {

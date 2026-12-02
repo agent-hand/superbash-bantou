@@ -170,6 +170,15 @@ test('M3: 生の APPLE_* は常に子へ渡さない（ad-hoc）', () => {
   assert.equal(env.CARGO_TARGET_DIR, undefined);
 });
 
+test('CI=true を子の環境に入れる（親に CI が無くても、別の値でも）', () => {
+  for (const base of [PARENT, { ...PARENT, CI: 'false' }, { ...PARENT, CI: '' }]) {
+    for (const config of [{ signingMode: 'adhoc', identity: null }, { signingMode: 'identity', identity: FAKE.identity }]) {
+      assert.equal(tauri.tauriEnv(config, { baseEnv: base }).CI, 'true');
+    }
+  }
+  assert.equal(PARENT.CI, undefined, '親の環境は変えない');
+});
+
 test('M3: identity の時も生の APPLE_* は渡さず、公証の資格は設定の名前の変数から Tauri の名前で渡す', () => {
   const config = {
     signingMode: 'identity',
