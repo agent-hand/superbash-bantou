@@ -50,7 +50,7 @@ function entryName(bytes) {
 }
 
 /** central directory と local header を両方検査する。payload の CRC は inspectZip で検査。 */
-function listZip(file, maxBytes) {
+function listZip(file, maxBytes, layout = 'app') {
   const fd = fs.openSync(file, 'r');
   try {
     const size = fs.fstatSync(fd).size;
@@ -101,7 +101,8 @@ function listZip(file, maxBytes) {
       if (names.has(canonical)) throw invalid('名前が重複している');
       names.set(canonical, entry.dir);
       const top = entry.parts[0];
-      if (!top.endsWith('.app') || top === '.app' || (root !== null && root !== top) || (entry.parts.length === 1 && !entry.dir)) throw invalid('頂は 1 つの Name.app/');
+      // layout: 'app' は頂が 1 つの Name.app/、'dir' は頂が 1 つの dir（名前は問わない）。
+      if ((layout === 'app' && (!top.endsWith('.app') || top === '.app')) || (root !== null && root !== top) || (entry.parts.length === 1 && !entry.dir)) throw invalid(layout === 'app' ? '頂は 1 つの Name.app/' : '頂は 1 つの dir');
       root = top;
       expanded += length;
       if (expanded > maxBytes) throw invalid('展開後の大きさの上限を超えた');
@@ -132,8 +133,8 @@ function listZip(file, maxBytes) {
 }
 
 /** destination は呼ぶ側が作った空の作業 dir。省略時も全内容と CRC を検査する。 */
-async function inspectZip(file, { maxBytes = 4 * 1024 ** 3, destination } = {}) {
-  const archive = listZip(file, maxBytes);
+async function inspectZip(file, { maxBytes = 4 * 1024 ** 3, destination, layout = 'app' } = {}) {
+  const archive = listZip(file, maxBytes, layout);
   for (const entry of archive.entries) {
     const target = destination ? path.resolve(destination, ...entry.parts) : null;
     if (target && !target.startsWith(path.resolve(destination) + path.sep)) throw invalid('展開先の外');

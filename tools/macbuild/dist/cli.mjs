@@ -1440,7 +1440,7 @@ function entryName(bytes) {
   if (parts.some((p) => !p || p === "." || p === "..")) throw invalid("\u540D\u524D\u306E\u6BB5");
   return { name, dir, parts };
 }
-function listZip(file, maxBytes) {
+function listZip(file, maxBytes, layout = "app") {
   const fd = fs9.openSync(file, "r");
   try {
     const size = fs9.fstatSync(fd).size;
@@ -1494,7 +1494,7 @@ function listZip(file, maxBytes) {
       if (names.has(canonical)) throw invalid("\u540D\u524D\u304C\u91CD\u8907\u3057\u3066\u3044\u308B");
       names.set(canonical, entry.dir);
       const top = entry.parts[0];
-      if (!top.endsWith(".app") || top === ".app" || root !== null && root !== top || entry.parts.length === 1 && !entry.dir) throw invalid("\u9802\u306F 1 \u3064\u306E Name.app/");
+      if (layout === "app" && (!top.endsWith(".app") || top === ".app") || root !== null && root !== top || entry.parts.length === 1 && !entry.dir) throw invalid(layout === "app" ? "\u9802\u306F 1 \u3064\u306E Name.app/" : "\u9802\u306F 1 \u3064\u306E dir");
       root = top;
       expanded += length;
       if (expanded > maxBytes) throw invalid("\u5C55\u958B\u5F8C\u306E\u5927\u304D\u3055\u306E\u4E0A\u9650\u3092\u8D85\u3048\u305F");
@@ -1525,8 +1525,8 @@ function listZip(file, maxBytes) {
     fs9.closeSync(fd);
   }
 }
-async function inspectZip(file, { maxBytes = 4 * 1024 ** 3, destination } = {}) {
-  const archive = listZip(file, maxBytes);
+async function inspectZip(file, { maxBytes = 4 * 1024 ** 3, destination, layout = "app" } = {}) {
+  const archive = listZip(file, maxBytes, layout);
   for (const entry of archive.entries) {
     const target = destination ? path7.resolve(destination, ...entry.parts) : null;
     if (target && !target.startsWith(path7.resolve(destination) + path7.sep)) throw invalid("\u5C55\u958B\u5148\u306E\u5916");

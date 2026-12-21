@@ -1,15 +1,16 @@
 // 常駐サービスの入口。管理設定の場所は環境変数 RELEASE_SERVICE_CONFIG（絶対 path）で受ける。
-// 工程の実行系（署名・検証・公開）は R4 以降で登録する。登録が無い間、署名の工程は明示の誤りで止まる。
+// 展開の検査・署名・検証の実行系を登録する（executors.ts）。公開の実行系は未登録で、公開の工程は明示の誤りで止まる。
 
 import { start } from './app.ts';
 import { loadConfig } from './config.ts';
+import { createExecutors } from './executors.ts';
 import { redactLine } from './redact.ts';
 
 process.umask(0o077);
 
 try {
   const config = loadConfig(process.env.RELEASE_SERVICE_CONFIG ?? '');
-  const svc = await start(config);
+  const svc = await start(config, { executors: createExecutors({ config }) });
   let closing = false;
   const shutdown = () => {
     if (closing) return;

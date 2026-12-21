@@ -1,4 +1,9 @@
 #!/usr/bin/env node
+var __defProp = Object.defineProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
 
 // service/src/app.ts
 import fs6 from "node:fs";
@@ -589,14 +594,14 @@ function serve(conn, principal, handle) {
     done = true;
     conn.end(JSON.stringify(value) + "\n");
   };
-  const invalid = () => reply({ ok: false, error_code: "invalid-request", error: "\u8981\u6C42\u306E\u5F62\u304C\u4E0D\u6B63" });
+  const invalid2 = () => reply({ ok: false, error_code: "invalid-request", error: "\u8981\u6C42\u306E\u5F62\u304C\u4E0D\u6B63" });
   conn.setTimeout(TIMEOUT_MS, () => conn.destroy());
   conn.on("error", () => {
   });
   conn.on("data", (c) => {
     if (done) return;
     size += c.length;
-    if (size > MAX_REQUEST) return invalid();
+    if (size > MAX_REQUEST) return invalid2();
     chunks.push(c);
     const all = Buffer.concat(chunks);
     const nl = all.indexOf(10);
@@ -605,7 +610,7 @@ function serve(conn, principal, handle) {
     try {
       req = JSON.parse(all.subarray(0, nl).toString("utf8"));
     } catch {
-      return invalid();
+      return invalid2();
     }
     reply(handle(principal, req));
   });
@@ -654,11 +659,579 @@ async function start(config, { executors = {}, now = () => /* @__PURE__ */ new D
   };
 }
 
+// service/src/executors.ts
+import crypto5 from "node:crypto";
+import fs9 from "node:fs";
+import path5 from "node:path";
+
+// tools/macbuild/src/lib/app-zip.ts
+import fs7 from "node:fs";
+import path4 from "node:path";
+import { Readable, Transform as Transform2, Writable } from "node:stream";
+import { pipeline as pipeline2 } from "node:stream/promises";
+import { createInflateRaw, createDeflateRaw } from "node:zlib";
+
+// tools/macbuild/src/lib/errors.ts
+var EXIT = Object.freeze({
+  OK: 0,
+  FAIL: 1,
+  // build・署名・確かめの失敗
+  USAGE: 2,
+  // 使い方の誤り
+  BUSY: 3,
+  // 別の build が lock を持っている
+  ENV: 4
+  // host の設定の誤り・道具の不足
+});
+var UsageError = class extends Error {
+  get exitCode() {
+    return EXIT.USAGE;
+  }
+};
+
+// tools/macbuild/src/lib/app-zip.ts
+var ZIP32_MAX = 4294967295;
+var CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  for (let i = 0; i < 8; i++) n = n & 1 ? 3988292384 ^ n >>> 1 : n >>> 1;
+  return n >>> 0;
+});
+function crcUpdate(crc, bytes) {
+  for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 255] ^ crc >>> 8;
+  return crc >>> 0;
+}
+function invalid(message) {
+  return new UsageError(`zip \u306E\u5F62\u304C\u4E0D\u6B63: ${message}`);
+}
+function readAt(fd, length, position, size) {
+  if (!Number.isSafeInteger(position) || position < 0 || position + length > size) throw invalid("\u7BC4\u56F2\u5916");
+  const b = Buffer.alloc(length);
+  let done = 0;
+  while (done < length) {
+    const n = fs7.readSync(fd, b, done, length - done, position + done);
+    if (!n) throw invalid("\u9014\u4E2D\u3067\u7D42\u308F\u3063\u3066\u3044\u308B");
+    done += n;
+  }
+  return b;
+}
+function checkExtra(extra) {
+  let at = 0;
+  while (at < extra.length) {
+    if (at + 4 > extra.length) throw invalid("extra field");
+    const id = extra.readUInt16LE(at);
+    const length = extra.readUInt16LE(at + 2);
+    if (id === 1) throw invalid("zip64 \u306F\u4F7F\u3048\u306A\u3044");
+    at += 4 + length;
+    if (at > extra.length) throw invalid("extra field");
+  }
+}
+function entryName(bytes) {
+  let name;
+  try {
+    name = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw invalid("\u540D\u524D\u306F UTF-8 \u3067\u306A\u3051\u308C\u3070\u306A\u3089\u306A\u3044");
+  }
+  if (!name || /[\0\\]/.test(name) || name.startsWith("/") || /^[A-Za-z]:/.test(name)) throw invalid("\u540D\u524D");
+  const dir = name.endsWith("/");
+  const parts = (dir ? name.slice(0, -1) : name).split("/");
+  if (parts.some((p) => !p || p === "." || p === "..")) throw invalid("\u540D\u524D\u306E\u6BB5");
+  return { name, dir, parts };
+}
+function listZip(file, maxBytes, layout = "app") {
+  const fd = fs7.openSync(file, "r");
+  try {
+    const size = fs7.fstatSync(fd).size;
+    if (size > maxBytes) throw invalid("\u5927\u304D\u3055\u306E\u4E0A\u9650\u3092\u8D85\u3048\u305F");
+    if (size < 22) throw invalid("\u7D42\u7AEF\u304C\u7121\u3044");
+    const tailAt = Math.max(0, size - 22 - 65535);
+    const tail = readAt(fd, size - tailAt, tailAt, size);
+    let end = -1;
+    for (let i = tail.length - 22; i >= 0; i--) {
+      if (tail.readUInt32LE(i) === 101010256 && i + 22 + tail.readUInt16LE(i + 20) === tail.length) {
+        end = i;
+        break;
+      }
+    }
+    if (end < 0) throw invalid("\u7D42\u7AEF\u304C\u7121\u3044");
+    const e = tail.subarray(end);
+    const count = e.readUInt16LE(10);
+    const centralSize = e.readUInt32LE(12);
+    const centralAt = e.readUInt32LE(16);
+    if (e.readUInt16LE(4) || e.readUInt16LE(6) || e.readUInt16LE(8) !== count) throw invalid("\u5206\u5272 zip");
+    if (!count || count === 65535 || centralAt === ZIP32_MAX || centralSize === ZIP32_MAX) throw invalid("\u7A7A\u304B zip64");
+    if (centralAt + centralSize !== tailAt + end) throw invalid("central directory \u306E\u7BC4\u56F2");
+    const entries = [];
+    const names = /* @__PURE__ */ new Map();
+    let at = centralAt;
+    let expanded = 0;
+    let root = null;
+    for (let i = 0; i < count; i++) {
+      const h = readAt(fd, 46, at, size);
+      if (h.readUInt32LE(0) !== 33639248) throw invalid("central header");
+      const flags = h.readUInt16LE(8);
+      const method = h.readUInt16LE(10);
+      if (flags & ~2062 || ![0, 8].includes(method)) throw invalid("\u6697\u53F7\u304B\u672A\u5BFE\u5FDC\u306E\u5727\u7E2E");
+      const compressed = h.readUInt32LE(20);
+      const length = h.readUInt32LE(24);
+      const nameLength = h.readUInt16LE(28);
+      const extraLength = h.readUInt16LE(30);
+      const commentLength = h.readUInt16LE(32);
+      const localAt = h.readUInt32LE(42);
+      if ([compressed, length, localAt].includes(ZIP32_MAX) || h.readUInt16LE(34)) throw invalid("zip64 \u304B\u5206\u5272 zip");
+      if (at + 46 + nameLength + extraLength + commentLength > centralAt + centralSize) throw invalid("central entry \u306E\u7BC4\u56F2");
+      const rawName = readAt(fd, nameLength, at + 46, size);
+      const entry = entryName(rawName);
+      checkExtra(readAt(fd, extraLength, at + 46 + nameLength, size));
+      const mode = h.readUInt32LE(38) >>> 16;
+      const kind = mode & 61440;
+      if (kind === 40960) throw invalid("symlink \u306F\u4F7F\u3048\u306A\u3044");
+      if (kind && kind !== (entry.dir ? 16384 : 32768)) throw invalid("file \u306E\u7A2E\u985E");
+      if (entry.dir && length !== 0) throw invalid("dir \u306B\u5185\u5BB9\u304C\u3042\u308B");
+      const canonical = entry.parts.join("/").normalize("NFD").toLowerCase();
+      if (names.has(canonical)) throw invalid("\u540D\u524D\u304C\u91CD\u8907\u3057\u3066\u3044\u308B");
+      names.set(canonical, entry.dir);
+      const top = entry.parts[0];
+      if (layout === "app" && (!top.endsWith(".app") || top === ".app") || root !== null && root !== top || entry.parts.length === 1 && !entry.dir) throw invalid(layout === "app" ? "\u9802\u306F 1 \u3064\u306E Name.app/" : "\u9802\u306F 1 \u3064\u306E dir");
+      root = top;
+      expanded += length;
+      if (expanded > maxBytes) throw invalid("\u5C55\u958B\u5F8C\u306E\u5927\u304D\u3055\u306E\u4E0A\u9650\u3092\u8D85\u3048\u305F");
+      const local = readAt(fd, 30, localAt, size);
+      if (local.readUInt32LE(0) !== 67324752 || local.readUInt16LE(6) !== flags || local.readUInt16LE(8) !== method) throw invalid("local header \u304C\u4E00\u81F4\u3057\u306A\u3044");
+      const ln = local.readUInt16LE(26), le = local.readUInt16LE(28);
+      if (!readAt(fd, ln, localAt + 30, size).equals(rawName)) throw invalid("local \u306E\u540D\u524D\u304C\u4E00\u81F4\u3057\u306A\u3044");
+      checkExtra(readAt(fd, le, localAt + 30 + ln, size));
+      const dataAt = localAt + 30 + ln + le;
+      if (dataAt + compressed > centralAt) throw invalid("payload \u306E\u7BC4\u56F2");
+      if (!(flags & 8) && (local.readUInt32LE(14) !== h.readUInt32LE(16) || local.readUInt32LE(18) !== compressed || local.readUInt32LE(22) !== length)) throw invalid("local \u306E\u5927\u304D\u3055\u304B CRC \u304C\u4E00\u81F4\u3057\u306A\u3044");
+      entries.push({ ...entry, mode, method, compressed, length, crc: h.readUInt32LE(16), localAt, dataAt });
+      at += 46 + nameLength + extraLength + commentLength;
+    }
+    if (at !== centralAt + centralSize) throw invalid("central directory \u306E\u9577\u3055");
+    for (const entry of entries) {
+      for (let i = 1; i < entry.parts.length; i++) {
+        const parent = entry.parts.slice(0, i).join("/").normalize("NFD").toLowerCase();
+        if (names.get(parent) === false) throw invalid("file \u3092\u89AA dir \u306B\u3057\u3066\u3044\u308B");
+      }
+    }
+    const ranges = [...entries].sort((a, b) => a.localAt - b.localAt);
+    for (let i = 1; i < ranges.length; i++) {
+      if (ranges[i].localAt < ranges[i - 1].dataAt + ranges[i - 1].compressed) throw invalid("payload \u306E\u7BC4\u56F2\u304C\u91CD\u306A\u308B");
+    }
+    return { root, entries };
+  } finally {
+    fs7.closeSync(fd);
+  }
+}
+async function inspectZip(file, { maxBytes = 4 * 1024 ** 3, destination, layout = "app" } = {}) {
+  const archive = listZip(file, maxBytes, layout);
+  for (const entry of archive.entries) {
+    const target = destination ? path4.resolve(destination, ...entry.parts) : null;
+    if (target && !target.startsWith(path4.resolve(destination) + path4.sep)) throw invalid("\u5C55\u958B\u5148\u306E\u5916");
+    if (target) fs7.mkdirSync(entry.dir ? target : path4.dirname(target), { recursive: true, mode: 448 });
+    let length = 0, crc = 4294967295;
+    const check = new Transform2({
+      transform(chunk, encoding, callback) {
+        length += chunk.length;
+        if (length > entry.length || length > maxBytes) return callback(invalid("\u5C55\u958B\u5F8C\u306E\u5927\u304D\u3055"));
+        crc = crcUpdate(crc, chunk);
+        callback(null, chunk);
+      }
+    });
+    const sink = target && !entry.dir ? fs7.createWriteStream(target, { flags: "wx", mode: 384 }) : new Writable({ write(chunk, encoding, callback) {
+      callback();
+    } });
+    const input = entry.compressed ? fs7.createReadStream(file, { start: entry.dataAt, end: entry.dataAt + entry.compressed - 1 }) : Readable.from([]);
+    try {
+      if (entry.method === 8) await pipeline2(input, createInflateRaw(), check, sink);
+      else await pipeline2(input, check, sink);
+    } catch (error) {
+      if (error instanceof UsageError) throw error;
+      if (String(error.code || "").startsWith("Z_")) throw invalid("\u5727\u7E2E\u30C7\u30FC\u30BF");
+      throw error;
+    }
+    if (length !== entry.length || (crc ^ 4294967295) >>> 0 !== entry.crc) throw invalid("\u9577\u3055\u304B CRC \u304C\u4E00\u81F4\u3057\u306A\u3044");
+    if (target && !entry.dir) fs7.chmodSync(target, entry.mode & 511 || 384);
+  }
+  return archive;
+}
+async function packApp(app, output) {
+  const items = [];
+  const walk = (p, name) => {
+    const st = fs7.lstatSync(p);
+    if (st.isSymbolicLink() || !st.isFile() && !st.isDirectory()) throw invalid("\u518D zip \u306E file \u306E\u7A2E\u985E");
+    items.push({ p, name: name + (st.isDirectory() ? "/" : ""), dir: st.isDirectory(), mode: st.mode });
+    if (st.isDirectory()) for (const namePart of fs7.readdirSync(p).sort()) walk(path4.join(p, namePart), name + "/" + namePart);
+  };
+  walk(app, path4.basename(app));
+  if (items.length >= 65535) throw invalid("\u518D zip \u306B zip64 \u304C\u5FC5\u8981");
+  const fd = fs7.openSync(output, "wx", 384);
+  let offset = 0;
+  const central = [];
+  const write = (b) => {
+    if (offset + b.length >= ZIP32_MAX) throw invalid("\u518D zip \u306B zip64 \u304C\u5FC5\u8981");
+    let at = 0;
+    while (at < b.length) {
+      const n = fs7.writeSync(fd, b, at, b.length - at);
+      if (!n) throw new Error("zip \u3092\u66F8\u3051\u306A\u3044");
+      at += n;
+    }
+    offset += b.length;
+  };
+  try {
+    for (const item of items) {
+      const name = Buffer.from(item.name, "utf8");
+      if (name.length > 65535) throw invalid("\u540D\u524D\u304C\u9577\u3059\u304E\u308B");
+      const localAt = offset;
+      const h = Buffer.alloc(30);
+      h.writeUInt32LE(67324752, 0);
+      h.writeUInt16LE(20, 4);
+      h.writeUInt16LE(2056, 6);
+      h.writeUInt16LE(item.dir ? 0 : 8, 8);
+      h.writeUInt16LE(33, 12);
+      h.writeUInt16LE(name.length, 26);
+      write(h);
+      write(name);
+      const dataAt = offset;
+      let length = 0, crc = 4294967295;
+      if (!item.dir) {
+        const check = new Transform2({ transform(chunk, encoding, callback) {
+          length += chunk.length;
+          if (length >= ZIP32_MAX) return callback(invalid("\u518D zip \u306B zip64 \u304C\u5FC5\u8981"));
+          crc = crcUpdate(crc, chunk);
+          callback(null, chunk);
+        } });
+        const sink = new Writable({ write(chunk, encoding, callback) {
+          try {
+            write(chunk);
+            callback();
+          } catch (error) {
+            callback(error);
+          }
+        } });
+        await pipeline2(fs7.createReadStream(item.p), check, createDeflateRaw(), sink);
+      }
+      crc = (crc ^ 4294967295) >>> 0;
+      const compressed = offset - dataAt;
+      const descriptor = Buffer.alloc(16);
+      descriptor.writeUInt32LE(134695760, 0);
+      descriptor.writeUInt32LE(crc, 4);
+      descriptor.writeUInt32LE(compressed, 8);
+      descriptor.writeUInt32LE(length, 12);
+      write(descriptor);
+      const c = Buffer.alloc(46);
+      c.writeUInt32LE(33639248, 0);
+      c.writeUInt16LE(788, 4);
+      c.writeUInt16LE(20, 6);
+      c.writeUInt16LE(2056, 8);
+      c.writeUInt16LE(item.dir ? 0 : 8, 10);
+      c.writeUInt16LE(33, 14);
+      c.writeUInt32LE(crc, 16);
+      c.writeUInt32LE(compressed, 20);
+      c.writeUInt32LE(length, 24);
+      c.writeUInt16LE(name.length, 28);
+      c.writeUInt32LE((item.mode & 65535) * 65536 + (item.dir ? 16 : 0) >>> 0, 38);
+      c.writeUInt32LE(localAt, 42);
+      central.push(c, name);
+    }
+    const centralAt = offset;
+    for (const bytes of central) write(bytes);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(101010256, 0);
+    end.writeUInt16LE(items.length, 8);
+    end.writeUInt16LE(items.length, 10);
+    end.writeUInt32LE(offset - centralAt, 12);
+    end.writeUInt32LE(centralAt, 16);
+    write(end);
+    return output;
+  } finally {
+    fs7.closeSync(fd);
+  }
+}
+
+// tools/macbuild/src/lib/codesign.ts
+var codesign_exports = {};
+__export(codesign_exports, {
+  CODESIGN: () => CODESIGN,
+  PRESERVE: () => PRESERVE,
+  describe: () => describe,
+  parseDescribe: () => parseDescribe,
+  sign: () => sign,
+  signArgs: () => signArgs,
+  verify: () => verify,
+  verifyArgs: () => verifyArgs
+});
+import fs8 from "node:fs";
+
+// tools/macbuild/src/lib/proc.ts
+import { spawn, spawnSync } from "node:child_process";
+function runSync(cmd, args, { cwd, env, timeout = 6e4 } = {}) {
+  const r = spawnSync(cmd, args, {
+    cwd,
+    env,
+    timeout,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  return {
+    ok: !r.error && r.status === 0,
+    status: r.status,
+    signal: r.signal,
+    stdout: r.stdout || "",
+    stderr: r.stderr || "",
+    error: r.error || null
+  };
+}
+var MAX_PENDING = 256 * 1024;
+function firstLine(text) {
+  const line = String(text || "").split("\n").map((s) => s.trim()).find((s) => s !== "");
+  return line ? line.slice(0, 300) : null;
+}
+
+// tools/macbuild/src/lib/codesign.ts
+var CODESIGN = "codesign";
+var TIMEOUT = 10 * 6e4;
+var PRESERVE = "--preserve-metadata=entitlements,flags,runtime";
+function failure(r) {
+  const lines = String(r.stderr || "").split("\n").map((s) => s.trim()).filter((s) => s !== "" && !/: replacing existing signature$/.test(s));
+  if (lines.length) return lines.slice(-3).join("; ").slice(0, 600);
+  return firstLine(r.error && r.error.message) || `\u7D42\u4E86 code ${r.status}`;
+}
+function isDir(p) {
+  try {
+    return fs8.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function signArgs(target, { identity, entitlements, noTimestamp, preserve = true } = {}) {
+  const id = identity || "-";
+  const args = ["--force", "--sign", id];
+  if (preserve) args.push(PRESERVE);
+  if (id !== "-") args.push(noTimestamp ? "--timestamp=none" : "--timestamp");
+  if (entitlements) args.push("--entitlements", entitlements);
+  args.push(target);
+  return args;
+}
+function sign(target, opts = {}) {
+  const r = runSync(CODESIGN, signArgs(target, opts), { env: opts.env, timeout: TIMEOUT });
+  return { ok: r.ok, message: r.ok ? null : failure(r) };
+}
+function verifyArgs(target) {
+  const args = ["--verify", "--strict", "--verbose=2"];
+  if (isDir(target)) args.splice(1, 0, "--deep");
+  args.push(target);
+  return args;
+}
+function verify(target, { env } = {}) {
+  const r = runSync(CODESIGN, verifyArgs(target), { env, timeout: TIMEOUT });
+  return { ok: r.ok, message: r.ok ? null : failure(r) };
+}
+function parseDescribe(text) {
+  const out = { kind: "unknown", identifier: null, format: null, runtime: false };
+  if (/code object is not signed at all/.test(text)) {
+    out.kind = "unsigned";
+    return out;
+  }
+  const field = (name) => {
+    const m = text.match(new RegExp(`^${name}=(.*)$`, "m"));
+    return m ? m[1].trim() : null;
+  };
+  out.identifier = field("Identifier");
+  out.format = field("Format");
+  const flags = (text.match(/^CodeDirectory .*flags=0x[0-9a-f]+\(([^)]*)\)/m) || [])[1] || "";
+  out.runtime = flags.split(",").includes("runtime");
+  if (field("Signature") === "adhoc" || flags.split(",").includes("adhoc")) out.kind = "adhoc";
+  else if (/^Authority=/m.test(text)) out.kind = "certificate";
+  return out;
+}
+function describe(target, { env } = {}) {
+  const r = runSync(CODESIGN, ["-dv", "--verbose=2", target], { env, timeout: 6e4 });
+  return parseDescribe(`${r.stderr}
+${r.stdout}`);
+}
+
+// service/src/executors.ts
+var ZIP_LIMIT = 4294967295 - 1;
+var LAYOUT = { "app-archive": "app", "cli-archive": "dir" };
+var MACHO = /* @__PURE__ */ new Set([4277009102, 4277009103, 3472551422, 3489328638, 3405691582, 3405691583, 3199925962, 3216703178]);
+var KEY_MISSING_RE = /no identity found|errSecInternalComponent|User interaction is not allowed|item could not be found/i;
+function isMachO(file) {
+  const b = Buffer.alloc(8);
+  let fd;
+  try {
+    fd = fs9.openSync(file, "r");
+    if (fs9.readSync(fd, b, 0, 8, 0) < 8) return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== void 0) fs9.closeSync(fd);
+  }
+  const magic = b.readUInt32BE(0);
+  if (!MACHO.has(magic)) return false;
+  if (magic === 3405691582 || magic === 3405691583) return b.readUInt32BE(4) < 64;
+  return true;
+}
+function machOFiles(base) {
+  const out = [];
+  const walk = (dir, rel) => {
+    for (const e of fs9.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
+      const p = path5.join(dir, e.name);
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(p, r);
+      else if (e.isFile() && isMachO(p)) out.push(r);
+    }
+  };
+  walk(base, "");
+  return out.sort((a, b) => b.split("/").length - a.split("/").length || (a < b ? -1 : 1));
+}
+function sha256File2(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto5.createHash("sha256");
+    fs9.createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
+  });
+}
+function createExecutors({ config, tool = codesign_exports, platform = process.platform } = {}) {
+  const env = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: process.env.HOME ?? "", LANG: "C" };
+  const workOf = (ctx) => path5.join(config.dataDir, "work", ctx.job.id);
+  const limitOf = (project) => Math.min(project.maxBytes * 8, ZIP_LIMIT);
+  function layoutOf(ctx) {
+    const layout = LAYOUT[ctx.input.kind];
+    if (!layout) throw new StageError("archive-invalid", "\u3053\u306E\u7A2E\u985E\u306E\u5165\u529B\u306F\u7F72\u540D\u306E\u5BFE\u8C61\u3067\u306A\u3044", { resumable: false });
+    return layout;
+  }
+  function planOf(project) {
+    const method = project.signing.method;
+    if (method === "adhoc") return { method, identity: null, expected: "adhoc", redact: (s) => String(s) };
+    const identity = typeof project.signing.identity === "string" ? project.signing.identity : "";
+    const redact = (s) => identity.length >= 4 ? String(s).split(identity).join("<identity>") : String(s);
+    return { method, identity, expected: "certificate", redact };
+  }
+  function requireKey(plan) {
+    if (plan.method === "adhoc") return;
+    const gone = (why) => new StageError("signing-key-unavailable", `\u767B\u9332\u3055\u308C\u305F\u65B9\u5F0F\uFF08${plan.method}\uFF09\u306E\u9375\u304C\u4F7F\u3048\u306A\u3044: ${why}`, { step: "find-identity", resumable: true });
+    if (!plan.identity) throw gone("identity \u304C\u767B\u9332\u3055\u308C\u3066\u3044\u306A\u3044");
+    const r = runSync("security", ["find-identity", "-p", "codesigning"], { env, timeout: 6e4 });
+    if (!r.ok || !r.stdout.includes(`"${plan.identity}"`)) throw gone("keychain \u306B identity \u304C\u7121\u3044");
+  }
+  async function extract(ctx, destination) {
+    fs9.rmSync(destination, { recursive: true, force: true });
+    fs9.mkdirSync(destination, { recursive: true, mode: 448 });
+    return inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), destination, layout: layoutOf(ctx) });
+  }
+  function asArchiveError(e) {
+    if (e instanceof UsageError) return new StageError("archive-invalid", e.message, { resumable: false });
+    return e;
+  }
+  async function signTree(ctx) {
+    if (platform !== "darwin") throw new StageError("signing-key-unavailable", "mac\uFF08darwin\uFF09\u3067\u3057\u304B\u7F72\u540D\u3067\u304D\u306A\u3044", { resumable: true });
+    const plan = planOf(ctx.project);
+    requireKey(plan);
+    const w = workOf(ctx);
+    const tree = path5.join(w, "tree");
+    fs9.rmSync(path5.join(w, "signed.json"), { force: true });
+    let archive;
+    try {
+      archive = await extract(ctx, tree);
+    } catch (e) {
+      throw asArchiveError(e);
+    }
+    const layout = layoutOf(ctx);
+    const files = machOFiles(path5.join(tree, archive.root)).map((r) => `${archive.root}/${r}`);
+    if (files.length === 0) throw new StageError("archive-invalid", "\u7F72\u540D\u3059\u308B\u5B9F\u884C file\uFF08Mach-O\uFF09\u304C\u7121\u3044", { resumable: false });
+    const targets = layout === "app" ? [...files, archive.root] : files;
+    for (const rel of targets) {
+      if (ctx.signal.aborted) throw new StageError("interrupted", "\u4E2D\u65AD", { resumable: true });
+      const s = tool.sign(path5.join(tree, rel), { identity: plan.identity ?? "-", noTimestamp: plan.method !== "developer-id", env });
+      if (!s.ok) {
+        const msg = plan.redact(s.message ?? "");
+        if (plan.method !== "adhoc" && KEY_MISSING_RE.test(msg)) throw new StageError("signing-key-unavailable", `\u767B\u9332\u3055\u308C\u305F\u65B9\u5F0F\uFF08${plan.method}\uFF09\u306E\u9375\u304C\u4F7F\u3048\u306A\u3044: ${msg}`, { step: "codesign", resumable: true });
+        throw new StageError("signing-failed", `\u7F72\u540D\u304C\u5931\u6557: ${msg}`, { step: "codesign", resumable: true });
+      }
+    }
+    const state = { root: archive.root, layout, files, targets };
+    fs9.writeFileSync(path5.join(w, "signed.json"), JSON.stringify(state), { mode: 384 });
+    return state;
+  }
+  function readSigned(ctx) {
+    try {
+      const s = JSON.parse(fs9.readFileSync(path5.join(workOf(ctx), "signed.json"), "utf8"));
+      return fs9.existsSync(path5.join(workOf(ctx), "tree", s.root)) ? s : null;
+    } catch {
+      return null;
+    }
+  }
+  function checkTree(ctx, base, state) {
+    const plan = planOf(ctx.project);
+    const want = ctx.project.signing;
+    const mismatch = (m) => new StageError("signature-mismatch", m, { step: "codesign-verify", resumable: true });
+    for (const rel of state.targets) {
+      const p = path5.join(base, rel);
+      const v = tool.verify(p, { env });
+      if (!v.ok) throw mismatch(`\u7F72\u540D\u306E\u78BA\u304B\u3081\u304C\u901A\u3089\u306A\u3044: ${plan.redact(v.message ?? "")}`);
+      const d = tool.describe(p, { env });
+      if (d.kind !== plan.expected) throw mismatch(`\u7F72\u540D\u304C ${plan.expected} \u3067\u306A\u3044\uFF08${d.kind}\uFF09`);
+      if (typeof want.runtime === "boolean" && d.runtime !== want.runtime) throw mismatch("hardened runtime \u306E flag \u304C\u767B\u9332\u3068\u9055\u3046");
+      if (rel === state.root && typeof want.identifier === "string" && d.identifier !== want.identifier) throw mismatch("identifier \u304C\u767B\u9332\u3068\u9055\u3046");
+    }
+    if (ctx.project.arch) {
+      const expected = [...ctx.project.arch].sort().join(" ");
+      for (const rel of state.files) {
+        const r = runSync("lipo", ["-archs", path5.join(base, rel)], { env, timeout: 6e4 });
+        const got = r.ok ? r.stdout.trim().split(/\s+/).sort().join(" ") : "";
+        if (got !== expected) throw new StageError("arch-mismatch", `\u30A2\u30FC\u30AD\u30C6\u30AF\u30C1\u30E3\u304C\u767B\u9332\u3068\u9055\u3046\uFF08${got || "\u8AAD\u3081\u306A\u3044"}\uFF09`, { step: "lipo", resumable: false });
+      }
+    }
+  }
+  return {
+    /** 展開の検査（全内容と CRC）。ここでは展開しない。 */
+    async validating(ctx) {
+      try {
+        await inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), layout: layoutOf(ctx) });
+      } catch (e) {
+        throw asArchiveError(e);
+      }
+    },
+    async signing(ctx) {
+      const plan = planOf(ctx.project);
+      await signTree(ctx);
+      return { signing: { method: plan.method, verified: false } };
+    },
+    /** 署名を確かめ、zip に戻し、戻した zip を展開し直してもう一度確かめる。 */
+    async verifying(ctx) {
+      const plan = planOf(ctx.project);
+      const w = workOf(ctx);
+      const state = readSigned(ctx) ?? await signTree(ctx);
+      checkTree(ctx, path5.join(w, "tree"), state);
+      const outDir = path5.join(w, "out");
+      fs9.rmSync(outDir, { recursive: true, force: true });
+      fs9.mkdirSync(outDir, { recursive: true, mode: 448 });
+      const name = `${ctx.projectId}-${ctx.job.version}-signed.zip`;
+      const out = path5.join(outDir, name);
+      await packApp(path5.join(w, "tree", state.root), out);
+      const check = path5.join(w, "check");
+      fs9.rmSync(check, { recursive: true, force: true });
+      fs9.mkdirSync(check, { recursive: true, mode: 448 });
+      try {
+        await inspectZip(out, { maxBytes: ZIP_LIMIT, destination: check, layout: state.layout });
+        checkTree(ctx, check, state);
+      } catch (e) {
+        if (e instanceof UsageError) throw new StageError("signature-mismatch", `\u68B1\u5305\u3057\u76F4\u3057\u305F\u7269\u304C\u8AAD\u3081\u306A\u3044: ${e.message}`, { step: "repack", resumable: true });
+        throw e;
+      } finally {
+        fs9.rmSync(check, { recursive: true, force: true });
+      }
+      fs9.chmodSync(out, 256);
+      return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File2(out), bytes: fs9.statSync(out).size }] };
+    }
+  };
+}
+
 // service/src/main.ts
 process.umask(63);
 try {
   const config = loadConfig(process.env.RELEASE_SERVICE_CONFIG ?? "");
-  const svc = await start(config);
+  const svc = await start(config, { executors: createExecutors({ config }) });
   let closing = false;
   const shutdown = () => {
     if (closing) return;
