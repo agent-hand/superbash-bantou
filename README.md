@@ -1,8 +1,10 @@
 # superbash-bantou
 
-[superbash](https://github.com/agent-hand/superbash) の toolset（0.7.0）。mac でしか出来ない build（Tauri）と codesign の署名（`macbuild` の下に `info`・`tauri`・`sign`・`upload`・`release`）、npm の package の公開と GitHub・Gitea の repo・release の作成（`npm`・`github`・`gitea` の下のサブコマンド）を、MCP の道具 `superbash-command` の command として出す。
+[superbash](https://github.com/agent-hand/superbash) の toolset（0.8.0）。mac でしか出来ない build（Tauri）と codesign の署名（`macbuild` の下に `info`・`tauri`・`sign`・`upload`・`release`）、npm の package の公開と GitHub・Gitea の repo・release の作成（`npm`・`github`・`gitea` の下のサブコマンド）を、MCP の道具 `superbash-command` の command として出す。
 
 **使える superbash の版: 0.2.0 以上。** 0.3.0 以降の manifest は入れ子のサブコマンド（superbash 0.2.0 で対応）で書いてあり、0.1.x は読めない（群に `spec` が無いので「形が不正」で止まるか、`subcommands` を黙って捨てる）。呼ぶ名前は `macbuild info` のように空白で区切った並び。
+
+0.8.0 は、tool `release`（`prepare-upload`・`submit`・`status`）を追加した版。署名用 Mac のリリースサービスに、成果物の受付・ジョブの登録・状態の照会を頼む。Git 無しの入力はアップロード ID と hash で固定する。サービスが無い host では終了 code 4 で何もしない。0.6.x・0.7.0 の command の名前・引数・出力・終了 code は変えていない。仕様は `docs/release-service.md`、運用は `docs/release-service-ops.md`。
 
 0.7.0 は、`macbuild upload` と `macbuild release` を追加した版。一時 POST URL で app の zip を受け、ローカル参照用キーまたは既存の成果物 URL から取得して、中の code を深い順に署名・検証し、GitHub release を作る。公証・staple はしない。
 
