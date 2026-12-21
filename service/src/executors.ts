@@ -162,6 +162,51 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
     }
   }
 
+  /** 配る物の形と名前（製品の登録で決まる。既定は zip）。 */
+  function outputOf(ctx) {
+    const o = ctx.project.output ?? {};
+    const format = o.format === 'dmg' ? 'dmg' : 'zip';
+    const name = (typeof o.name === 'string' ? o.name : `${ctx.projectId}-{version}-signed.${format}`).replaceAll('{version}', ctx.job.version);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/.test(name) || name.includes('..')) throw new StageError('signature-mismatch', '配る物の名前が不正', { step: 'output-name', resumable: false });
+    return { format, name, volumeName: typeof o.volumeName === 'string' ? o.volumeName : null };
+  }
+
+  /** 署名した app を dmg にし、dmg を検査し、読み取り専用で mount した中身の署名をもう一度確かめる（Finder を使わない）。 */
+  function packDmg(ctx, state, out, volumeName) {
+    const w = workOf(ctx);
+    const tree = path.join(w, 'tree');
+    const fail = (step, r, resumable = true) => new StageError('signature-mismatch', `dmg の梱包が失敗（${step}）: ${String((r && (r.stderr || r.message)) || '').trim().slice(-300)}`, { step, resumable });
+    if (state.layout !== 'app') throw fail('dmg-layout', null, false);
+    const entries = fs.readdirSync(tree);
+    if (entries.length !== 1 || entries[0] !== state.root) throw fail('dmg-layout', null, false);
+    const mnt = path.join(w, 'check');
+    const detach = () => {
+      if (runSync('hdiutil', ['detach', '-quiet', mnt], { env, timeout: 120_000 }).ok) return true;
+      return runSync('hdiutil', ['detach', '-quiet', '-force', mnt], { env, timeout: 120_000 }).ok;
+    };
+    if (fs.existsSync(mnt)) detach(); // 前の実行が mount を残していれば外す
+    fs.rmSync(mnt, { recursive: true, force: true });
+    const vol = volumeName ?? state.root.replace(/\.app$/, '');
+    let r = runSync('hdiutil', ['create', '-quiet', '-volname', vol, '-srcfolder', tree, '-format', 'UDZO', '-ov', out], { env, timeout: 900_000 });
+    if (!r.ok) throw fail('dmg-create', r);
+    r = runSync('hdiutil', ['verify', '-quiet', out], { env, timeout: 600_000 });
+    if (!r.ok) throw fail('dmg-verify', r);
+    fs.mkdirSync(mnt, { recursive: true, mode: 0o700 });
+    r = runSync('hdiutil', ['attach', '-quiet', '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mnt, out], { env, timeout: 300_000 });
+    if (!r.ok) {
+      fs.rmSync(mnt, { recursive: true, force: true });
+      throw fail('dmg-attach', r);
+    }
+    let detached = false;
+    try {
+      checkTree(ctx, mnt, state);
+    } finally {
+      detached = detach();
+      if (detached) fs.rmSync(mnt, { recursive: true, force: true });
+    }
+    if (!detached) throw fail('dmg-detach', null);
+  }
+
   return {
     /** 展開の検査（全内容と CRC）。ここでは展開しない。 */
     async validating(ctx) {
@@ -187,8 +232,30 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
       const outDir = path.join(w, 'out');
       fs.rmSync(outDir, { recursive: true, force: true });
       fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
-      const name = `${ctx.projectId}-${ctx.job.version}-signed.zip`;
+      const { format, name, volumeName } = outputOf(ctx);
       const out = path.join(outDir, name);
+      // publish は、同じ入力の verify が合格した成果物をそのまま配る（梱包し直すと別の byte 列になる）。
+      // 台帳の名前・大きさ・hash と合う物が残っている時だけ使い、無ければ下で梱包する。
+      const ev = ctx.evidence && ctx.evidence.id !== ctx.job.id && Array.isArray(ctx.evidence.artifacts) ? ctx.evidence.artifacts[0] : null;
+      if (ev && ev.name === name) {
+        const src = path.join(config.dataDir, 'work', ctx.evidence.id, 'out', name);
+        let size = -1;
+        try {
+          size = fs.statSync(src).size;
+        } catch {
+          // 残っていなければ梱包する
+        }
+        if (size === ev.bytes && (await sha256File(src)) === ev.sha256) {
+          fs.copyFileSync(src, out);
+          fs.chmodSync(out, 0o400);
+          return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: ev.sha256, bytes: ev.bytes }] };
+        }
+      }
+      if (format === 'dmg') {
+        packDmg(ctx, state, out, volumeName);
+        fs.chmodSync(out, 0o400);
+        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File(out), bytes: fs.statSync(out).size }] };
+      }
       await packApp(path.join(w, 'tree', state.root), out);
       const check = path.join(w, 'check');
       fs.rmSync(check, { recursive: true, force: true });

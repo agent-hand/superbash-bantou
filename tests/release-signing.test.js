@@ -153,3 +153,73 @@ test('署名: 期待する arch・identifier と違えば、検証の工程で�
     assert.deepEqual([st.state, st.stage, st.error_code], ['failed', 'verifying', 'signature-mismatch']);
   }, { identifier: 'invalid.example.other' });
 });
+
+test('梱包: dmg の登録なら、署名した app を dmg にし、mount した中身の署名が通る', MAC, async () => {
+  await withSvc(async (svc, { dir, config }) => {
+    const st = await verifyJob(svc, await synthetic(dir, 'app-archive'), 'app-archive');
+    assert.equal(st.state, 'succeeded', JSON.stringify(st));
+    assert.deepEqual(st.signing, { method: 'adhoc', verified: true });
+    assert.deepEqual(st.artifacts.map((a) => a.name), ['demo_1.0.0_test.dmg']);
+    const work = path.join(config.dataDir, 'work', st.job_id);
+    const out = path.join(work, 'out', st.artifacts[0].name);
+    const bytes = fs.readFileSync(out);
+    assert.deepEqual([sha(bytes), bytes.length], [st.artifacts[0].sha256, st.artifacts[0].bytes]);
+    assert.equal(fs.existsSync(path.join(work, 'check')), false);
+    assert.equal(spawnSync('hdiutil', ['verify', '-quiet', out]).status, 0);
+    const mnt = path.join(dir, 'mnt');
+    fs.mkdirSync(mnt);
+    const at = spawnSync('hdiutil', ['attach', '-quiet', '-nobrowse', '-readonly', '-mountpoint', mnt, out], { encoding: 'utf8' });
+    assert.equal(at.status, 0, at.stderr);
+    try {
+      const v = cs(['--verify', '--strict', '--deep', path.join(mnt, 'Demo.app')]);
+      assert.equal(v.status, 0, v.stderr);
+      assert.match(cs(['-dv', '--verbose=2', path.join(mnt, 'Demo.app')]).stderr, /^Signature=adhoc$/m);
+    } finally {
+      spawnSync('hdiutil', ['detach', '-quiet', '-force', mnt]);
+    }
+  }, {}, { kinds: ['app-archive'], output: { format: 'dmg', name: 'demo_{version}_test.dmg', volumeName: 'demo' } });
+});
+
+test('梱包: publish は、同じ入力の verify が合格した dmg をそのまま使う。残っていなければ梱包し直す', MAC, async () => {
+  for (const drop of [false, true]) {
+    await withSvc(async (svc, { dir, config }) => {
+      const body = await synthetic(dir, 'app-archive');
+      const r = call(svc, 'prepare-upload', { project: 'demo', version: '1.0.0', kind: 'app-archive', bytes: body.length, sha256: sha(body) });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(await put(svc.uploadPort, r.upload.url, body), 201);
+      const s = call(svc, 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', upload_id: r.upload_id });
+      assert.equal(s.ok, true, JSON.stringify(s));
+      await svc.runner.idle();
+      const v = call(svc, 'status', { job_id: s.job_id });
+      assert.equal(v.state, 'succeeded', JSON.stringify(v));
+      if (drop) fs.rmSync(path.join(config.dataDir, 'work', v.job_id, 'out'), { recursive: true, force: true });
+      const p = call(svc, 'submit', { project: 'demo', version: '1.0.0', mode: 'publish', upload_id: r.upload_id });
+      assert.equal(p.ok, true, JSON.stringify(p));
+      assert.notEqual(p.job_id, s.job_id);
+      await svc.runner.idle();
+      // この test には配布の実行系が無いので、job は publishing で止まる。見るのは verifying が残した成果物。
+      const st = call(svc, 'status', { job_id: p.job_id });
+      assert.deepEqual(st.signing, { method: 'adhoc', verified: true }, JSON.stringify(st));
+      assert.equal(st.artifacts.length, 1, JSON.stringify(st));
+      const bytes = fs.readFileSync(path.join(config.dataDir, 'work', p.job_id, 'out', st.artifacts[0].name));
+      assert.deepEqual([sha(bytes), bytes.length], [st.artifacts[0].sha256, st.artifacts[0].bytes]);
+      if (!drop) assert.deepEqual(st.artifacts, v.artifacts);
+      else assert.equal(spawnSync('hdiutil', ['verify', '-quiet', path.join(config.dataDir, 'work', p.job_id, 'out', st.artifacts[0].name)]).status, 0);
+    }, {}, { kinds: ['app-archive'], output: { format: 'dmg', name: 'demo_{version}_test.dmg', volumeName: 'demo' } });
+  }
+});
+
+test('梱包: 登録値の検査（既定は zip・dmg は app だけ・名前の拡張子は形と同じ）', () => {
+  const cfg = (over) => normalizeConfig({
+    dataDir: '/tmp/x',
+    sockets: [{ path: '/tmp/x/a.sock', principal: 'alice' }],
+    projects: { demo: { kinds: ['app-archive'], maxBytes: 1024, signing: { method: 'adhoc' }, ...over } },
+  });
+  assert.deepEqual(cfg({}).projects.demo.output, { format: 'zip', name: null, volumeName: null });
+  assert.deepEqual(cfg({ output: { format: 'dmg', name: 'a_{version}.dmg', volumeName: 'a' } }).projects.demo.output, { format: 'dmg', name: 'a_{version}.dmg', volumeName: 'a' });
+  assert.throws(() => cfg({ kinds: ['cli-archive'], output: { format: 'dmg' } }), /output\.format/);
+  assert.throws(() => cfg({ output: { format: 'pkg' } }), /output\.format/);
+  assert.throws(() => cfg({ output: { format: 'dmg', name: 'a.zip' } }), /output\.name/);
+  assert.throws(() => cfg({ output: { format: 'dmg', name: '../a.dmg' } }), /output\.name/);
+  assert.throws(() => cfg({ output: { format: 'dmg', volumeName: 'a/b' } }), /output\.volumeName/);
+});

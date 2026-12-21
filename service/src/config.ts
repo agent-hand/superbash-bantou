@@ -7,6 +7,10 @@ import path from 'node:path';
 export const KINDS = Object.freeze(['app-archive', 'cli-archive', 'source-archive']);
 export const PERMS = Object.freeze(['upload', 'verify', 'publish']);
 export const METHODS = Object.freeze(['adhoc', 'self-signed', 'developer-id']);
+export const FORMATS = Object.freeze(['zip', 'dmg']);
+
+const OUTPUT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
+const VOLUME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,26}$/;
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const PRINCIPAL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -37,6 +41,13 @@ function normalizeProject(id, p) {
     if (!Array.isArray(perms) || perms.some((x) => !PERMS.includes(x))) bad(`projects.${id}.grants.${who}`);
     grants[who] = [...new Set(perms)];
   }
+  // 配る物の形（既定は zip）。dmg は app だけ。名前の {version} は版に置き換える。
+  const o = isObj(p.output) ? p.output : {};
+  const format = o.format ?? 'zip';
+  if (!FORMATS.includes(format)) bad(`projects.${id}.output.format は ${FORMATS.join('・')} のどれか`);
+  if (format === 'dmg' && p.kinds.some((k) => k !== 'app-archive')) bad(`projects.${id}.output.format: dmg は app-archive だけ`);
+  if (o.name !== undefined && (typeof o.name !== 'string' || !OUTPUT_NAME_RE.test(o.name.replaceAll('{version}', '0')) || o.name.includes('..') || !o.name.endsWith(`.${format}`))) bad(`projects.${id}.output.name`);
+  if (o.volumeName !== undefined && (typeof o.volumeName !== 'string' || !VOLUME_RE.test(o.volumeName))) bad(`projects.${id}.output.volumeName`);
   const d = isObj(p.distribution) ? p.distribution : {};
   const visibility = d.visibility ?? 'private';
   if (visibility !== 'public' && visibility !== 'private') bad(`projects.${id}.distribution.visibility`);
@@ -47,6 +58,7 @@ function normalizeProject(id, p) {
     maxBytes: posInt(p.maxBytes, `projects.${id}.maxBytes`),
     arch: Array.isArray(p.arch) ? [...p.arch] : null,
     signing: { ...p.signing },
+    output: { format, name: o.name ?? null, volumeName: o.volumeName ?? null },
     grants,
     distribution: { ...d, channel: typeof d.channel === 'string' ? d.channel : 'verification', visibility, returnUrls },
   };
