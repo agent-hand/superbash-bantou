@@ -19,7 +19,7 @@ function viaModule(tool, args, env, cwd) {
   return spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env, cwd });
 }
 
-for (const tool of ['macbuild', 'publish']) {
+for (const tool of ['macbuild', 'publish', 'release']) {
   test(`${tool}: module は読み込んでも走らない。main と run を出し、cli.mjs は module と同じ結果を返す`, () => {
     const home = makeTmp();
     try {

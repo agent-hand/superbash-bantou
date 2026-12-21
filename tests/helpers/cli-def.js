@@ -7,7 +7,7 @@ const { parseArgs } = require('citty');
 
 const { ROOT } = require('./env');
 
-const HINTS = { macbuild: 'macbuild help で一覧', publish: 'help で一覧' };
+const HINTS = { macbuild: 'macbuild help で一覧', publish: 'help で一覧', release: 'release help で一覧' };
 
 function loadDef(tool) {
   const src = path.join(ROOT, 'tools', tool, 'src');

@@ -35,9 +35,10 @@ function isDir(p) {
  * identity の時は timestamp を付ける（noTimestamp なら `--timestamp=none`。offline の署名用）。
  * hardened runtime などの flag は元の署名から引き継ぐ（無条件には付けない）。
  */
-function signArgs(target, { identity, entitlements, noTimestamp } = {}) {
+function signArgs(target, { identity, entitlements, noTimestamp, preserve = true } = {}) {
   const id = identity || '-';
-  const args = ['--force', '--sign', id, PRESERVE];
+  const args = ['--force', '--sign', id];
+  if (preserve) args.push(PRESERVE);
   if (id !== '-') args.push(noTimestamp ? '--timestamp=none' : '--timestamp');
   if (entitlements) args.push('--entitlements', entitlements);
   args.push(target);

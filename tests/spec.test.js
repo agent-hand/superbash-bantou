@@ -18,7 +18,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 
 test('package.json は toolset の形（bin を並べない・files は .manifest/ と tools/）', () => {
   assert.equal(pkg.name, 'superbash-bantou');
-  assert.equal(pkg.version, '0.6.3');
+  assert.equal(pkg.version, '0.7.0');
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.repository.url, 'git+https://github.com/agent-hand/superbash-bantou.git');
   assert.deepEqual(pkg.files, ['.manifest/', 'tools/']);
@@ -48,8 +48,8 @@ test('tools.<名前>.sandbox: superbash 0.4.0 の --sandbox の方針（write �
 
 test('toolconfig.json の tools と、入れ子の commands の木', () => {
   assert.equal(manifest.name, 'superbash-bantou');
-  assert.deepEqual(Object.keys(manifest.tools), ['macbuild', 'publish']);
-  for (const tool of ['macbuild', 'publish']) {
+  assert.deepEqual(Object.keys(manifest.tools), ['macbuild', 'publish', 'release']);
+  for (const tool of ['macbuild', 'publish', 'release']) {
     const entry = path.join(ROOT, 'tools', tool, manifest.tools[tool].entry);
     assert.ok(fs.statSync(entry).isFile(), 'entry が無い');
     fs.accessSync(entry, fs.constants.X_OK); // wrapper は entry を直に起動する
@@ -67,20 +67,26 @@ test('toolconfig.json の tools と、入れ子の commands の木', () => {
       ['npm', 'publish', 'npm'],
       ['github', 'publish', 'github'],
       ['gitea', 'publish', 'gitea'],
+      ['release', 'release', undefined],
     ],
   );
   // 呼ぶ名前（葉の並びの名前）の一覧。古い名前（macbuild-info・npm-publish など）と verdaccio は無い。
   assert.deepEqual(
-    [...leaves(manifest, 'macbuild'), ...leaves(manifest, 'publish')].map((l) => l.name),
+    [...leaves(manifest, 'macbuild'), ...leaves(manifest, 'publish'), ...leaves(manifest, 'release')].map((l) => l.name),
     [
       'macbuild info',
       'macbuild tauri',
       'macbuild sign',
+      'macbuild upload',
+      'macbuild release',
       'npm publish',
       'github repo create',
       'github release create',
       'gitea repo create',
       'gitea release create',
+      'release prepare-upload',
+      'release submit',
+      'release status',
     ],
   );
   assert.ok(!/macbuild-|npm-publish|verdaccio|-create/.test(JSON.stringify(manifest.commands)));
@@ -90,8 +96,8 @@ test('toolconfig.json の tools と、入れ子の commands の木', () => {
     assert.ok(!/\s/.test(node.name), `name に空白: ${name}`);
     assert.equal(typeof node.description, 'string', name);
     if (depth === 1) {
-      assert.ok(['macbuild', 'publish'].includes(node.tool), name);
-      assert.equal(node.version, '0.6.3', name);
+      assert.ok(['macbuild', 'publish', 'release'].includes(node.tool), name);
+      assert.equal(node.version, '0.7.0', name);
     } else {
       assert.equal(node.tool, undefined, `${name}: tool は上の要素だけ`);
       assert.equal(node.version, undefined, `${name}: version は上の要素だけ`);
@@ -108,6 +114,31 @@ test('toolconfig.json の tools と、入れ子の commands の木', () => {
       }
     }
   }
+});
+
+test('upload/release の description だけで MCP の呼び方と受信待ちの手順が分かる', () => {
+  const upload = macbuildLeaves.find((l) => l.name === 'macbuild upload').node.description;
+  const release = macbuildLeaves.find((l) => l.name === 'macbuild release').node.description;
+  for (const want of ['superbash-command', 'read_background は独立したツールではない', '同じ接続先', 'next_offset', '分割された行を結合', '終了時の stdout JSON を待ってはいけない', 'HTTP 応答で受信・検査の成功を確認', 'TTL 内', 'GET には使えない', '報告やログに転載しない']) {
+    assert.ok(upload.includes(want), `upload の説明に ${want} が無い`);
+  }
+  const start = JSON.parse(upload.split('起動例: ')[1].split('。listen')[0]);
+  assert.equal(start.action, 'execute');
+  assert.equal(start.name, 'macbuild upload');
+  assert.equal(start.run_in_background, true);
+  assert.equal(typeof start.args.listen, 'string');
+  const read = JSON.parse(upload.split('に {')[1].split(' を渡す。')[0].replace(/^/, '{'));
+  assert.deepEqual(Object.keys(read).sort(), ['action', 'job_id', 'max_bytes', 'offset']);
+  assert.equal(read.action, 'read_background');
+  assert.equal(read.offset, 0);
+  for (const want of ['POST の受信・検査成功', '同じ host・実行ユーザー', 'upload URL から GET し直さない', '起動成功だけで署名・公開成功としない', 'exit_code', 'ok・verified・release', '既存 release は上書きしない', '公証・staple はしない']) {
+    assert.ok(release.includes(want), `release の説明に ${want} が無い`);
+  }
+  const publish = JSON.parse(release.split('MCP 呼び出し例: ')[1].split('。source')[0]);
+  assert.equal(publish.action, 'execute');
+  assert.equal(publish.name, 'macbuild release');
+  assert.equal(publish.run_in_background, true);
+  assert.deepEqual(Object.keys(publish.args).sort(), ['repo', 'source', 'tag']);
 });
 
 test('usage は葉の argv の頭・すべての flag・positional を書いている', () => {

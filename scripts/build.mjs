@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tools = ['macbuild', 'publish'];
+const tools = ['macbuild', 'publish', 'release'];
 
 const outputs = [
   { src: 'cli.ts', out: 'cli.mjs', shebang: true },

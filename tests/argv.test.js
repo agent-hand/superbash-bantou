@@ -49,6 +49,10 @@ test('組んだ argv を CLI が同じ値に読み戻す', () => {
     ['macbuild tauri', { project: 'a b;$(id)`id`*', target: '--debug' }],
     ['macbuild sign', { path: "it's \"quoted\" & spaced.app", entitlements: 'e.plist' }],
     ['macbuild sign', { path: 'X.app', noTimestamp: true }],
+    ['macbuild upload', {}],
+    ['macbuild upload', { listen: '0.0.0.0:0', advertise: 'mac.example.invalid', ttl: '30', maxBytes: '4096' }],
+    ['macbuild release', { source: 'a'.repeat(32), repo: 'example/app', tag: 'v0.7.0' }],
+    ['macbuild release', { source: 'https://artifacts.example.invalid/app.zip', repo: 'example/app', tag: 'v0.7.0', title: 'a b;$(id)', notesFile: 'notes.md', target: 'main', draft: true, prerelease: true, entitlements: 'e.plist', noTimestamp: true, maxBytes: '4096' }],
   ];
   for (const [name, args] of cases) {
     const l = leaf(name);
