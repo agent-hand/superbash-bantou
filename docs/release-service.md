@@ -23,7 +23,7 @@
 - 入口の認証は既存の認可済みの運用層で終端する。既定では外部へ公開しない。
 - **主体の決め方**: 葉は、入口の起動設定が指す Unix socket で常駐サービスへつなぐ。サービスは socket ごとに登録された主体として扱う。主体を MCP の引数では受け取らない。socket の path は起動設定の環境変数 `RELEASE_SERVICE_SOCKET`（絶対 path）で渡し、葉は 1 行の JSON で要求し 1 行の JSON で応答を受ける（`{"v": 1, "op": "<葉の名前>", "args": {...}}`。`args` の名前は snake_case）。
 - 主体の登録が無い socket からの要求は、`submit` の `mode=publish` を必ず拒否する（`principal-unknown`）。
-- 入口の process は、署名の keychain と公開の資格を読めない OS のユーザーで動かす。サービスだけがそれらを読む。
+- 入口の process は、署名の keychain と公開の資格を読めない OS のユーザーで動かす。サービスだけがそれらを読む。配置と最小権限の手順は `release-service-ops.md`。
 
 ## 3. 葉の契約
 

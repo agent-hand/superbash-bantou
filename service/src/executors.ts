@@ -1,0 +1,209 @@
+// 工程の実行系（展開の検査・署名・検証・再梱包）。署名機の上で、登録された方式だけで署名する。
+// 方式・identity・期待する arch は製品の登録で決まり、要求からは受けない。鍵が無ければ止める（ほかの方式へ落とさない）。
+// 子 process は引数の配列で起動し、環境は最小にする（資格情報の変数を渡さない）。
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { inspectZip, packApp } from '../../tools/macbuild/src/lib/app-zip.ts';
+import * as codesign from '../../tools/macbuild/src/lib/codesign.ts';
+import { UsageError } from '../../tools/macbuild/src/lib/errors.ts';
+import { runSync } from '../../tools/macbuild/src/lib/proc.ts';
+import { StageError } from './runner.ts';
+
+const ZIP_LIMIT = 0xffffffff - 1;
+const LAYOUT = { 'app-archive': 'app', 'cli-archive': 'dir' };
+const MACHO = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xcafebabf, 0xbebafeca, 0xbfbafeca]);
+const KEY_MISSING_RE = /no identity found|errSecInternalComponent|User interaction is not allowed|item could not be found/i;
+
+function isMachO(file) {
+  const b = Buffer.alloc(8);
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    if (fs.readSync(fd, b, 0, 8, 0) < 8) return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  const magic = b.readUInt32BE(0);
+  if (!MACHO.has(magic)) return false;
+  // fat の magic は Java の class と同じ。arch の数が小さい物だけを Mach-O とみなす。
+  if (magic === 0xcafebabe || magic === 0xcafebabf) return b.readUInt32BE(4) < 64;
+  return true;
+}
+
+/** dir の下の Mach-O（base からの相対 path）。深い物から。 */
+function machOFiles(base) {
+  const out = [];
+  const walk = (dir, rel) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const p = path.join(dir, e.name);
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(p, r);
+      else if (e.isFile() && isMachO(p)) out.push(r);
+    }
+  };
+  walk(base, '');
+  return out.sort((a, b) => b.split('/').length - a.split('/').length || (a < b ? -1 : 1));
+}
+
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(file).on('data', (d) => h.update(d)).on('error', reject).on('end', () => resolve(h.digest('hex')));
+  });
+}
+
+export function createExecutors({ config, tool = codesign, platform = process.platform } = {}) {
+  const env = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: process.env.HOME ?? '', LANG: 'C' };
+  const workOf = (ctx) => path.join(config.dataDir, 'work', ctx.job.id);
+  const limitOf = (project) => Math.min(project.maxBytes * 8, ZIP_LIMIT);
+
+  function layoutOf(ctx) {
+    const layout = LAYOUT[ctx.input.kind];
+    if (!layout) throw new StageError('archive-invalid', 'この種類の入力は署名の対象でない', { resumable: false });
+    return layout;
+  }
+
+  /** 製品の登録から、署名の方式と identity を決める。 */
+  function planOf(project) {
+    const method = project.signing.method;
+    if (method === 'adhoc') return { method, identity: null, expected: 'adhoc', redact: (s) => String(s) };
+    const identity = typeof project.signing.identity === 'string' ? project.signing.identity : '';
+    const redact = (s) => (identity.length >= 4 ? String(s).split(identity).join('<identity>') : String(s));
+    return { method, identity, expected: 'certificate', redact };
+  }
+
+  /** 登録された identity が、このアカウントの keychain から使えるか。使えなければ止める。 */
+  function requireKey(plan) {
+    if (plan.method === 'adhoc') return;
+    const gone = (why) => new StageError('signing-key-unavailable', `登録された方式（${plan.method}）の鍵が使えない: ${why}`, { step: 'find-identity', resumable: true });
+    if (!plan.identity) throw gone('identity が登録されていない');
+    const r = runSync('security', ['find-identity', '-p', 'codesigning'], { env, timeout: 60_000 });
+    if (!r.ok || !r.stdout.includes(`"${plan.identity}"`)) throw gone('keychain に identity が無い');
+  }
+
+  async function extract(ctx, destination) {
+    fs.rmSync(destination, { recursive: true, force: true });
+    fs.mkdirSync(destination, { recursive: true, mode: 0o700 });
+    return inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), destination, layout: layoutOf(ctx) });
+  }
+
+  function asArchiveError(e) {
+    if (e instanceof UsageError) return new StageError('archive-invalid', e.message, { resumable: false });
+    return e;
+  }
+
+  /** 展開し、Mach-O を深い物から署名し、app なら最後に bundle を署名する。 */
+  async function signTree(ctx) {
+    if (platform !== 'darwin') throw new StageError('signing-key-unavailable', 'mac（darwin）でしか署名できない', { resumable: true });
+    const plan = planOf(ctx.project);
+    requireKey(plan);
+    const w = workOf(ctx);
+    const tree = path.join(w, 'tree');
+    fs.rmSync(path.join(w, 'signed.json'), { force: true });
+    let archive;
+    try {
+      archive = await extract(ctx, tree);
+    } catch (e) {
+      throw asArchiveError(e);
+    }
+    const layout = layoutOf(ctx);
+    const files = machOFiles(path.join(tree, archive.root)).map((r) => `${archive.root}/${r}`);
+    if (files.length === 0) throw new StageError('archive-invalid', '署名する実行 file（Mach-O）が無い', { resumable: false });
+    const targets = layout === 'app' ? [...files, archive.root] : files;
+    for (const rel of targets) {
+      if (ctx.signal.aborted) throw new StageError('interrupted', '中断', { resumable: true });
+      const s = tool.sign(path.join(tree, rel), { identity: plan.identity ?? '-', noTimestamp: plan.method !== 'developer-id', env });
+      if (!s.ok) {
+        const msg = plan.redact(s.message ?? '');
+        if (plan.method !== 'adhoc' && KEY_MISSING_RE.test(msg)) throw new StageError('signing-key-unavailable', `登録された方式（${plan.method}）の鍵が使えない: ${msg}`, { step: 'codesign', resumable: true });
+        throw new StageError('signing-failed', `署名が失敗: ${msg}`, { step: 'codesign', resumable: true });
+      }
+    }
+    const state = { root: archive.root, layout, files, targets };
+    fs.writeFileSync(path.join(w, 'signed.json'), JSON.stringify(state), { mode: 0o600 });
+    return state;
+  }
+
+  function readSigned(ctx) {
+    try {
+      const s = JSON.parse(fs.readFileSync(path.join(workOf(ctx), 'signed.json'), 'utf8'));
+      return fs.existsSync(path.join(workOf(ctx), 'tree', s.root)) ? s : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 署名の確かめ: codesign の検証・方式・runtime・identifier・arch を、製品の登録と照合する。 */
+  function checkTree(ctx, base, state) {
+    const plan = planOf(ctx.project);
+    const want = ctx.project.signing;
+    const mismatch = (m) => new StageError('signature-mismatch', m, { step: 'codesign-verify', resumable: true });
+    for (const rel of state.targets) {
+      const p = path.join(base, rel);
+      const v = tool.verify(p, { env });
+      if (!v.ok) throw mismatch(`署名の確かめが通らない: ${plan.redact(v.message ?? '')}`);
+      const d = tool.describe(p, { env });
+      if (d.kind !== plan.expected) throw mismatch(`署名が ${plan.expected} でない（${d.kind}）`);
+      if (typeof want.runtime === 'boolean' && d.runtime !== want.runtime) throw mismatch('hardened runtime の flag が登録と違う');
+      if (rel === state.root && typeof want.identifier === 'string' && d.identifier !== want.identifier) throw mismatch('identifier が登録と違う');
+    }
+    if (ctx.project.arch) {
+      const expected = [...ctx.project.arch].sort().join(' ');
+      for (const rel of state.files) {
+        const r = runSync('lipo', ['-archs', path.join(base, rel)], { env, timeout: 60_000 });
+        const got = r.ok ? r.stdout.trim().split(/\s+/).sort().join(' ') : '';
+        if (got !== expected) throw new StageError('arch-mismatch', `アーキテクチャが登録と違う（${got || '読めない'}）`, { step: 'lipo', resumable: false });
+      }
+    }
+  }
+
+  return {
+    /** 展開の検査（全内容と CRC）。ここでは展開しない。 */
+    async validating(ctx) {
+      try {
+        await inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), layout: layoutOf(ctx) });
+      } catch (e) {
+        throw asArchiveError(e);
+      }
+    },
+
+    async signing(ctx) {
+      const plan = planOf(ctx.project);
+      await signTree(ctx);
+      return { signing: { method: plan.method, verified: false } };
+    },
+
+    /** 署名を確かめ、zip に戻し、戻した zip を展開し直してもう一度確かめる。 */
+    async verifying(ctx) {
+      const plan = planOf(ctx.project);
+      const w = workOf(ctx);
+      const state = readSigned(ctx) ?? (await signTree(ctx));
+      checkTree(ctx, path.join(w, 'tree'), state);
+      const outDir = path.join(w, 'out');
+      fs.rmSync(outDir, { recursive: true, force: true });
+      fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+      const name = `${ctx.projectId}-${ctx.job.version}-signed.zip`;
+      const out = path.join(outDir, name);
+      await packApp(path.join(w, 'tree', state.root), out);
+      const check = path.join(w, 'check');
+      fs.rmSync(check, { recursive: true, force: true });
+      fs.mkdirSync(check, { recursive: true, mode: 0o700 });
+      try {
+        await inspectZip(out, { maxBytes: ZIP_LIMIT, destination: check, layout: state.layout });
+        checkTree(ctx, check, state);
+      } catch (e) {
+        if (e instanceof UsageError) throw new StageError('signature-mismatch', `梱包し直した物が読めない: ${e.message}`, { step: 'repack', resumable: true });
+        throw e;
+      } finally {
+        fs.rmSync(check, { recursive: true, force: true });
+      }
+      fs.chmodSync(out, 0o400);
+      return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File(out), bytes: fs.statSync(out).size }] };
+    },
+  };
+}
