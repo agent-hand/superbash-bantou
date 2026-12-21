@@ -1,0 +1,401 @@
+'use strict';
+// 常駐サービス（service/）: 受付（R2）とジョブ台帳（R3）。工程の実行系は偽物を登録する（実物の署名は R4）。
+
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const test = require('node:test');
+
+const { ROOT, makeTmp, rmTmp, cleanEnv } = require('./helpers/env');
+const { start } = require('../service/src/app.ts');
+const { normalizeConfig } = require('../service/src/config.ts');
+const { StageError } = require('../service/src/runner.ts');
+
+const CLI = path.join(ROOT, 'tools', 'release', 'dist', 'cli.mjs');
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+const ALL = ['upload', 'verify', 'publish'];
+
+function makeConfig(dir, over = {}) {
+  return normalizeConfig({
+    dataDir: path.join(dir, 'data'),
+    sockets: [
+      { path: path.join(dir, 'a.sock'), principal: 'alice' },
+      { path: path.join(dir, 'n.sock'), principal: null },
+    ],
+    upload: { listen: { host: '127.0.0.1', port: 0 }, publicBase: 'https://upload.example.invalid', ttlSeconds: 600 },
+    projects: {
+      demo: { kinds: ['app-archive', 'cli-archive'], maxBytes: 1 << 20, signing: { method: 'adhoc' }, grants: { alice: ALL, bob: ['upload', 'verify'] }, distribution: { channel: 'verification', visibility: 'public', returnUrls: true } },
+      hidden: { kinds: ['cli-archive'], maxBytes: 1 << 20, signing: { method: 'adhoc' }, grants: { alice: ALL }, distribution: { channel: 'verification', visibility: 'private' } },
+    },
+    ...over,
+  });
+}
+
+/** 偽の実行系。log に「mode:工程」を積む。 */
+function fakes(log, over = {}) {
+  const mk = (stage, fn) => async (ctx) => {
+    log.push(`${ctx.job.mode}:${stage}`);
+    return fn ? fn(ctx) : undefined;
+  };
+  return {
+    signing: mk('signing', () => ({ signing: { method: 'adhoc', verified: false } })),
+    verifying: mk('verifying', (ctx) => ({ signing: { verified: true }, artifacts: [{ name: 'out.zip', sha256: ctx.input.sha256, bytes: ctx.input.bytes }] })),
+    publishing: mk('publishing', () => ({ distribution: { reconciled: { release: 'present', assets: 'match' }, urls: ['https://dist.example.invalid/out.zip'], ref: 'ref_1' } })),
+    published: mk('published', () => ({ distribution: { reconciled: { cask: 'match' } } })),
+    ...over,
+  };
+}
+
+async function withSvc(fn, { executors, over, clock } = {}) {
+  const dir = makeTmp('rsv-');
+  const config = makeConfig(dir, over);
+  const svc = await start(config, { executors, now: clock ? () => new Date(clock.t) : undefined });
+  try {
+    return await fn(svc, { dir, config });
+  } finally {
+    await svc.close();
+    rmTmp(dir);
+  }
+}
+
+const call = (svc, who, op, args) => svc.core.handle(who, { v: 1, op, args });
+
+function put(port, url, body, { chunked = false } = {}) {
+  return new Promise((resolve) => {
+    const headers = { 'Content-Type': 'application/octet-stream' };
+    if (chunked) headers['Transfer-Encoding'] = 'chunked';
+    else headers['Content-Length'] = body.length;
+    const req = http.request({ host: '127.0.0.1', port, method: 'PUT', path: new URL(url).pathname, headers }, (res) => {
+      res.resume();
+      res.on('end', () => resolve({ status: res.statusCode }));
+    });
+    req.on('error', (e) => resolve({ status: 0, error: e.code }));
+    req.on('close', () => resolve({ status: 0 }));
+    req.end(body);
+  });
+}
+
+function prepare(svc, who, body, args = {}) {
+  return call(svc, who, 'prepare-upload', { project: 'demo', version: '1.0.0', kind: 'app-archive', bytes: body.length, sha256: sha(body), ...args });
+}
+
+async function upload(svc, who, body, args = {}) {
+  const r = prepare(svc, who, body, args);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal((await put(svc.uploadPort, r.upload.url, body)).status, 201);
+  return r.upload_id;
+}
+
+async function until(cond) {
+  for (let i = 0; i < 400; i++) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error('待っても条件が成り立たない');
+}
+
+test('受付: 送った物を確定して読み取り専用で保管し、verify のジョブが工程を順に通る', async () => {
+  const log = [];
+  await withSvc(async (svc) => {
+    const body = Buffer.from('synthetic-archive-1');
+    const r = prepare(svc, 'alice', body);
+    assert.equal(r.ok, true);
+    assert.match(r.upload_id, /^upl_[0-9A-Z]{12}$/);
+    assert.match(r.expires_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    assert.equal(r.upload.method, 'PUT');
+    assert.ok(r.upload.url.startsWith('https://upload.example.invalid/u/'));
+    // 確定の前は実行できない
+    assert.equal(call(svc, 'alice', 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', upload_id: r.upload_id }).error_code, 'upload-incomplete');
+    assert.equal((await put(svc.uploadPort, r.upload.url, body)).status, 201);
+    const kept = svc.store.getUpload(r.upload_id);
+    assert.equal(kept.state, 'finalized');
+    assert.equal(fs.statSync(kept.path).mode & 0o777, 0o400);
+    assert.deepEqual(fs.readFileSync(kept.path), body);
+    // 書けるのは 1 回だけ。読み出しの口は無い
+    assert.equal((await put(svc.uploadPort, r.upload.url, body)).status, 409);
+    const get = await new Promise((resolve) => http.get({ host: '127.0.0.1', port: svc.uploadPort, path: new URL(r.upload.url).pathname }, (res) => (res.resume(), resolve(res.statusCode))));
+    assert.equal(get, 405);
+
+    const s = call(svc, 'alice', 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', upload_id: r.upload_id });
+    assert.deepEqual({ ok: s.ok, state: s.state, deduplicated: s.deduplicated }, { ok: true, state: 'queued', deduplicated: false });
+    assert.match(s.job_id, /^job_[0-9A-Z]{12}$/);
+    await svc.runner.idle();
+    const st = call(svc, 'alice', 'status', { job_id: s.job_id });
+    assert.equal(st.state, 'succeeded');
+    assert.deepEqual(st.input, { kind: 'app-archive', sha256: sha(body), bytes: body.length });
+    assert.deepEqual(st.signing, { method: 'adhoc', verified: true });
+    assert.deepEqual(st.artifacts, [{ name: 'out.zip', sha256: sha(body), bytes: body.length }]);
+    assert.equal(st.distribution, undefined); // verify は外へ出さない
+    assert.deepEqual(log, ['verify:signing', 'verify:verifying']);
+    // token の生の値は台帳にも監査にも無い
+    const token = new URL(r.upload.url).pathname.slice(3);
+    assert.equal(JSON.stringify([svc.store.getUpload(r.upload_id), svc.store.auditRows()]).includes(token), false);
+  }, { executors: fakes(log) });
+});
+
+test('受付: 改変・過大・期限切れ・別の主体・権限なし・種類の違い・上限超過・HTTPS なしを拒否する', async () => {
+  const clock = { t: Date.parse('2026-12-22T00:00:00Z') };
+  await withSvc(async (svc) => {
+    const body = Buffer.from('synthetic-archive-2');
+    const sub = (who, id, extra = {}) => call(svc, who, 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', upload_id: id, ...extra });
+
+    // 改変（同じ大きさで中身が違う）
+    const a = prepare(svc, 'alice', body);
+    assert.equal((await put(svc.uploadPort, a.upload.url, Buffer.from('synthetic-archive-X'))).status, 422);
+    assert.equal(sub('alice', a.upload_id).error_code, 'upload-not-found');
+    assert.equal(svc.store.getUpload(a.upload_id).state, 'rejected');
+    // 過大（宣言より長い。大きさを名乗る場合と、名乗らずに流す場合）
+    const big = Buffer.concat([body, Buffer.alloc(4096)]);
+    const b = prepare(svc, 'alice', body);
+    assert.equal((await put(svc.uploadPort, b.upload.url, big)).status, 413);
+    assert.equal(sub('alice', b.upload_id).error_code, 'upload-not-found');
+    const c = prepare(svc, 'alice', body);
+    await put(svc.uploadPort, c.upload.url, big, { chunked: true });
+    await until(() => svc.store.getUpload(c.upload_id).state === 'rejected');
+    assert.equal(svc.store.getUpload(c.upload_id).path, null); // 拒否した物は保管しない
+    // 期限切れ
+    const d = prepare(svc, 'alice', body);
+    clock.t += 601_000;
+    assert.equal(sub('alice', d.upload_id).error_code, 'upload-not-found');
+    assert.equal((await put(svc.uploadPort, d.upload.url, body)).status, 410);
+    // 別の主体の受付は使えない。製品・版の違う submit も通らない
+    const mine = await upload(svc, 'alice', body);
+    assert.equal(sub('bob', mine).error_code, 'upload-not-found');
+    assert.equal(sub('alice', mine, { version: '9.9.9' }).error_code, 'upload-mismatch');
+    assert.equal(sub('alice', mine, { project: 'hidden' }).error_code, 'upload-mismatch');
+    // 権限・登録
+    assert.equal(prepare(svc, 'carol', body).error_code, 'forbidden');
+    assert.equal(prepare(svc, 'alice', body, { project: 'nothing' }).error_code, 'project-unknown');
+    assert.equal(prepare(svc, 'alice', body, { kind: 'source-archive' }).error_code, 'kind-not-allowed');
+    assert.equal(prepare(svc, 'alice', body, { bytes: (1 << 20) + 1 }).error_code, 'upload-too-large');
+    assert.equal(prepare(svc, null, body).error_code, 'principal-unknown');
+    assert.equal(prepare(svc, 'alice', body, { sha256: 'zz' }).error_code, 'invalid-request');
+    assert.equal(call(svc, 'alice', 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', commit: 'b'.repeat(40) }).error_code, 'commit-not-allowed');
+    // 受信の途中の残りが無い
+    assert.deepEqual(fs.readdirSync(path.join(path.dirname(path.dirname(svc.store.getUpload(mine).path)), '..', 'incoming')), []);
+  }, { clock });
+  await withSvc(async (svc) => {
+    assert.equal(prepare(svc, 'alice', Buffer.from('x')).error_code, 'upload-endpoint-unavailable');
+  }, { over: { upload: { publicBase: 'http://upload.example.invalid' } } });
+});
+
+test('ジョブ: 同じ入力は重複させず、同じ版の別の入力は拒否し、publish は verify の合格と権限を要る', async () => {
+  const log = [];
+  await withSvc(async (svc) => {
+    const body = Buffer.from('synthetic-archive-3');
+    const id = await upload(svc, 'alice', body);
+    const args = { project: 'demo', version: '1.0.0', upload_id: id };
+    assert.equal(call(svc, 'alice', 'submit', { ...args, mode: 'publish' }).error_code, 'verify-required');
+    const v1 = call(svc, 'alice', 'submit', { ...args, mode: 'verify' });
+    const v2 = call(svc, 'alice', 'submit', { ...args, mode: 'verify' });
+    assert.deepEqual([v2.job_id, v2.deduplicated], [v1.job_id, true]);
+    assert.equal(call(svc, 'alice', 'submit', { ...args, mode: 'publish' }).error_code, 'verify-required'); // まだ合格していない
+    await svc.runner.idle();
+    assert.equal(call(svc, 'alice', 'submit', { ...args, mode: 'verify' }).state, 'succeeded');
+
+    // 同じ版で中身の違う物
+    const other = await upload(svc, 'alice', Buffer.from('synthetic-archive-3b'));
+    assert.equal(call(svc, 'alice', 'submit', { ...args, upload_id: other, mode: 'verify' }).error_code, 'version-input-conflict');
+    // 同じ中身をもう一度送っても、同じジョブへ寄る
+    const again = await upload(svc, 'alice', body);
+    assert.equal(call(svc, 'alice', 'submit', { ...args, upload_id: again, mode: 'verify' }).job_id, v1.job_id);
+
+    // 権限: bob は publish を持たない。主体の無い socket は何も出来ない。ほかの主体のジョブは見えない
+    const bobs = await upload(svc, 'bob', body);
+    assert.equal(call(svc, 'bob', 'submit', { ...args, upload_id: bobs, mode: 'publish' }).error_code, 'forbidden');
+    assert.equal(call(svc, null, 'submit', { ...args, mode: 'publish' }).error_code, 'principal-unknown');
+    assert.deepEqual(call(svc, 'bob', 'status', { job_id: v1.job_id }), call(svc, 'bob', 'status', { job_id: 'job_000000000000' }));
+    assert.equal(call(svc, 'bob', 'status', { job_id: v1.job_id }).error_code, 'job-not-found');
+
+    const p = call(svc, 'alice', 'submit', { ...args, mode: 'publish' });
+    assert.equal(p.ok, true, JSON.stringify(p));
+    await svc.runner.idle();
+    const st = call(svc, 'alice', 'status', { job_id: p.job_id });
+    assert.equal(st.state, 'succeeded');
+    assert.deepEqual(st.distribution, { channel: 'verification', visibility: 'public', reconciled: { release: 'present', assets: 'match', cask: 'match' }, urls: ['https://dist.example.invalid/out.zip'] });
+    assert.equal(log.filter((x) => x === 'publish:publishing').length, 1);
+    // 済んだ publish の再呼び出しは、もう一度公開しない
+    const p2 = call(svc, 'alice', 'submit', { ...args, mode: 'publish' });
+    await svc.runner.idle();
+    assert.deepEqual([p2.job_id, p2.state, p2.deduplicated], [p.job_id, 'succeeded', true]);
+    assert.equal(log.filter((x) => x === 'publish:publishing').length, 1);
+  }, { executors: fakes(log) });
+});
+
+test('ジョブ: 非公開の製品は URL を返さず、参照 ID だけを返す', async () => {
+  await withSvc(async (svc) => {
+    const body = Buffer.from('synthetic-archive-4');
+    const args = { project: 'hidden', version: '0.1.0' };
+    const id = await upload(svc, 'alice', body, { ...args, kind: 'cli-archive' });
+    call(svc, 'alice', 'submit', { ...args, mode: 'verify', upload_id: id });
+    await svc.runner.idle();
+    const p = call(svc, 'alice', 'submit', { ...args, mode: 'publish', upload_id: id });
+    await svc.runner.idle();
+    const st = call(svc, 'alice', 'status', { job_id: p.job_id });
+    assert.equal(st.state, 'succeeded');
+    assert.deepEqual(st.distribution.urls, []);
+    assert.equal(st.distribution.ref, 'ref_1');
+    assert.equal(st.distribution.visibility, 'private');
+    assert.equal(JSON.stringify(st).includes('dist.example.invalid'), false);
+  }, { executors: fakes([]) });
+});
+
+test('ジョブ: 失敗は工程と blocker を残し、再呼び出しで済んでいない工程だけを続ける。Cask が済むまで成功にしない', async () => {
+  const log = [];
+  let signFails = 1;
+  let caskFails = 1;
+  const executors = fakes(log, {
+    signing: async (ctx) => {
+      log.push(`${ctx.job.mode}:signing`);
+      if (signFails-- > 0) throw new Error('codesign が失敗 ' + ['', 'Users', 'someone'].join('/') + '/Library/Keychains/login.keychain-db https://internal.example.invalid/x\n2 行目');
+      return { signing: { method: 'adhoc', verified: false } };
+    },
+    published: async (ctx) => {
+      log.push(`${ctx.job.mode}:published`);
+      if (caskFails-- > 0) throw new StageError('cask-update-failed', 'Cask の反映が失敗', { step: 'cask' });
+      return { distribution: { reconciled: { cask: 'match' } } };
+    },
+  });
+  await withSvc(async (svc) => {
+    const body = Buffer.from('synthetic-archive-5');
+    const args = { project: 'demo', version: '2.0.0', upload_id: await upload(svc, 'alice', body, { version: '2.0.0' }) };
+    const v = call(svc, 'alice', 'submit', { ...args, mode: 'verify' });
+    await svc.runner.idle();
+    let st = call(svc, 'alice', 'status', { job_id: v.job_id });
+    assert.deepEqual([st.state, st.stage, st.error_code], ['failed', 'signing', 'signing-failed']);
+    assert.deepEqual(st.blocker, { stage: 'signing', step: null, resumable: true });
+    assert.equal(st.error, 'codesign が失敗 <keychain> <url>'.replace('<keychain>', '<keychain>'));
+    // 失敗の間は publish を受けない
+    assert.equal(call(svc, 'alice', 'submit', { ...args, mode: 'publish' }).error_code, 'verify-required');
+    const again = call(svc, 'alice', 'submit', { ...args, mode: 'verify' });
+    assert.deepEqual([again.job_id, again.state, again.deduplicated], [v.job_id, 'queued', true]);
+    await svc.runner.idle();
+    assert.equal(call(svc, 'alice', 'status', { job_id: v.job_id }).state, 'succeeded');
+    assert.deepEqual(log, ['verify:signing', 'verify:signing', 'verify:verifying']);
+
+    log.length = 0;
+    const p = call(svc, 'alice', 'submit', { ...args, mode: 'publish' });
+    await svc.runner.idle();
+    st = call(svc, 'alice', 'status', { job_id: p.job_id });
+    assert.deepEqual([st.state, st.stage, st.error_code], ['failed', 'published', 'cask-update-failed']);
+    assert.deepEqual(st.blocker, { stage: 'published', step: 'cask', resumable: true });
+    assert.equal(st.signing.verified, true); // 署名は通っているが、成功ではない
+    assert.deepEqual(st.distribution.reconciled, { release: 'present', assets: 'match' });
+    call(svc, 'alice', 'submit', { ...args, mode: 'publish' });
+    await svc.runner.idle();
+    st = call(svc, 'alice', 'status', { job_id: p.job_id });
+    assert.equal(st.state, 'succeeded');
+    assert.equal(st.distribution.reconciled.cask, 'match');
+    // 配置（publishing）は 1 回だけ。続きは Cask の工程から
+    assert.deepEqual(log, ['publish:signing', 'publish:verifying', 'publish:publishing', 'publish:published', 'publish:published']);
+  }, { executors });
+});
+
+test('ジョブ: 実行系の登録が無い工程は通さず、署名の鍵なしとして止まる（ほかの方式へ落とさない）', async () => {
+  await withSvc(async (svc) => {
+    const body = Buffer.from('synthetic-archive-6');
+    const id = await upload(svc, 'alice', body);
+    const v = call(svc, 'alice', 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', upload_id: id });
+    await svc.runner.idle();
+    const st = call(svc, 'alice', 'status', { job_id: v.job_id });
+    assert.deepEqual([st.state, st.stage, st.error_code], ['failed', 'signing', 'signing-key-unavailable']);
+    assert.equal(st.signing, undefined);
+  });
+});
+
+test('ジョブ: 保管した入力が変わっていたら、検査の工程で止める', async () => {
+  await withSvc(async (svc) => {
+    const body = Buffer.from('synthetic-archive-7');
+    const id = await upload(svc, 'alice', body);
+    const kept = svc.store.getUpload(id).path;
+    fs.chmodSync(kept, 0o600);
+    fs.writeFileSync(kept, 'synthetic-archive-!');
+    const v = call(svc, 'alice', 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', upload_id: id });
+    await svc.runner.idle();
+    const st = call(svc, 'alice', 'status', { job_id: v.job_id });
+    assert.deepEqual([st.state, st.stage, st.error_code, st.blocker.resumable], ['failed', 'validating', 'archive-invalid', false]);
+  }, { executors: fakes([]) });
+});
+
+test('ジョブ: 配布の直後にサービスが止まっても、再起動で配布先を照合して続け、二重に公開しない', async () => {
+  const dir = makeTmp('rsv-');
+  const log = [];
+  const placed = []; // 偽の配布先に置いた回数
+  const publishing = (hang) => async (ctx) => {
+    log.push('publishing');
+    if (ctx.job.distribution?.reconciled?.release !== 'present') {
+      placed.push(ctx.job.version);
+      ctx.save({ distribution: { reconciled: { release: 'present' } } });
+    }
+    if (hang) await new Promise(() => {}); // 置いた直後に止まる
+    return { distribution: { reconciled: { assets: 'match' } } };
+  };
+  try {
+    const config = makeConfig(dir);
+    let svc = await start(config, { executors: fakes(log, { publishing: publishing(true) }) });
+    const body = Buffer.from('synthetic-archive-8');
+    const args = { project: 'demo', version: '3.0.0', upload_id: await upload(svc, 'alice', body, { version: '3.0.0' }) };
+    call(svc, 'alice', 'submit', { ...args, mode: 'verify' });
+    await svc.runner.idle();
+    const p = call(svc, 'alice', 'submit', { ...args, mode: 'publish' });
+    await until(() => placed.length === 1);
+    assert.equal(call(svc, 'alice', 'status', { job_id: p.job_id }).state, 'publishing');
+    await svc.close();
+
+    log.length = 0;
+    svc = await start(config, { executors: fakes(log, { publishing: publishing(false) }) });
+    try {
+      await svc.runner.idle();
+      const st = call(svc, 'alice', 'status', { job_id: p.job_id });
+      assert.equal(st.state, 'succeeded');
+      assert.deepEqual(st.distribution.reconciled, { release: 'present', assets: 'match', cask: 'match' });
+      assert.deepEqual(placed, ['3.0.0']);
+      assert.deepEqual(log, ['publishing', 'publish:published']); // 署名からはやり直さない
+      assert.ok(svc.store.auditRows().some((r) => r.op === 'job-recovered' && r.subject === p.job_id));
+      // 再呼び出しも同じジョブ
+      assert.deepEqual(call(svc, 'alice', 'submit', { ...args, mode: 'publish' }), { ok: true, job_id: p.job_id, state: 'succeeded', deduplicated: true });
+    } finally {
+      await svc.close();
+    }
+  } finally {
+    rmTmp(dir);
+  }
+});
+
+function cli(args, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, ...args], { env });
+    let stdout = '';
+    child.stdout.on('data', (d) => (stdout += d));
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, json: stdout ? JSON.parse(stdout) : null }));
+  });
+}
+
+test('入口の葉（release の CLI）から socket 越しに、受付・送信・submit・status が通る。主体の無い socket は拒否', async () => {
+  await withSvc(async (svc, { dir, config }) => {
+    const env = cleanEnv(dir, { RELEASE_SERVICE_SOCKET: config.sockets[0].path });
+    assert.equal(fs.statSync(config.sockets[0].path).mode & 0o777, 0o600);
+    const body = Buffer.from('synthetic-archive-9');
+    const pre = await cli(['prepare-upload', '--project', 'demo', '--version', '4.0.0', '--kind', 'cli-archive', '--bytes', String(body.length), '--sha256', sha(body)], env);
+    assert.equal(pre.status, 0, JSON.stringify(pre.json));
+    assert.equal((await put(svc.uploadPort, pre.json.upload.url, body)).status, 201);
+    const sub = await cli(['submit', '--project', 'demo', '--version', '4.0.0', '--mode', 'verify', '--upload-id', pre.json.upload_id], env);
+    assert.equal(sub.status, 0, JSON.stringify(sub.json));
+    // 入口の process はもう居ない（切断）。ジョブはサービスの側で進む
+    await svc.runner.idle();
+    const st = await cli(['status', '--job-id', sub.json.job_id], env);
+    assert.equal(st.status, 0);
+    assert.deepEqual([st.json.state, st.json.project, st.json.version, st.json.mode], ['succeeded', 'demo', '4.0.0', 'verify']);
+    assert.deepEqual(Object.keys(st.json.timestamps), ['queued_at', 'updated_at']);
+
+    const anon = cleanEnv(dir, { RELEASE_SERVICE_SOCKET: config.sockets[1].path });
+    const denied = await cli(['submit', '--project', 'demo', '--version', '4.0.0', '--mode', 'publish', '--upload-id', pre.json.upload_id], anon);
+    assert.equal(denied.status, 1);
+    assert.equal(denied.json.error_code, 'principal-unknown');
+    assert.equal((await cli(['status', '--job-id', sub.json.job_id], anon)).json.error_code, 'principal-unknown');
+  }, { executors: fakes([]) });
+});

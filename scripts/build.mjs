@@ -32,3 +32,20 @@ for (const tool of tools) {
     console.log(`built tools/${tool}/dist/${out}`);
   }
 }
+
+// 常駐サービス（service/src/main.ts）。node:sqlite を使うので node 22 以上で動かす。
+{
+  const outfile = path.join(root, 'service', 'dist', 'release-service.mjs');
+  await build({
+    entryPoints: [path.join(root, 'service', 'src', 'main.ts')],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+    banner: { js: '#!/usr/bin/env node' },
+    logLevel: 'warning',
+  });
+  chmodSync(outfile, 0o755);
+  console.log('built service/dist/release-service.mjs');
+}

@@ -171,6 +171,7 @@ MCP から入れられない物:
 |---|---|---|
 | `service-unavailable` | 全部 | 常駐サービスに届かない（終了 4） |
 | `principal-unknown` | 全部 | 入口の主体が登録されていない |
+| `invalid-request` | 全部 | 要求の形が不正（葉の検査を通らない形がサービスへ届いた） |
 | `forbidden` | 全部 | その製品・操作の権限が無い |
 | `project-unknown` | prepare-upload・submit | 登録されていない製品 |
 | `kind-not-allowed` | prepare-upload・submit | その製品に登録されていない種類 |
