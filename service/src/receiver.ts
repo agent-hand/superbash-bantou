@@ -1,0 +1,137 @@
+// Git なしの入力の受け渡し口。発行した 1 回だけ PUT で受け、大きさと SHA-256 を計算し直す。
+// 合えば読み取り専用で保管して確定、違えば捨てる。読み出しの口は無い。
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import path from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+import { stamp } from './redact.ts';
+import { hashToken } from './store.ts';
+
+const TOKEN_RE = /^\/u\/([A-Za-z0-9_-]{43})$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 期限切れの受付を閉じ、保管の期限を過ぎて使われていない入力を消す。 */
+export function sweepUploads({ config, store, now = () => new Date() }) {
+  const t = stamp(now());
+  for (const u of store.uploadsIn('pending')) {
+    if (t >= u.expires_at) {
+      store.setUploadState(u.id, 'expired');
+      store.audit(u.principal, 'upload-expired', u.id);
+    }
+  }
+  const limit = stamp(new Date(now().getTime() - config.retentionDays * DAY_MS));
+  for (const u of store.uploadsIn('finalized')) {
+    if (u.finalized_at >= limit || store.liveJobsOfUpload(u.id) > 0) continue;
+    fs.rmSync(path.dirname(u.path), { recursive: true, force: true });
+    store.setUploadState(u.id, 'deleted');
+    store.audit(u.principal, 'upload-deleted', u.id);
+  }
+}
+
+export async function startReceiver({ config, store, now = () => new Date() }) {
+  const incoming = path.join(config.dataDir, 'incoming');
+  const kept = path.join(config.dataDir, 'uploads');
+  fs.rmSync(incoming, { recursive: true, force: true });
+  fs.mkdirSync(incoming, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(kept, { recursive: true, mode: 0o700 });
+  // 前の起動で受信の途中だった物は、確定していないので捨てる。
+  for (const u of store.uploadsIn('receiving')) {
+    store.setUploadState(u.id, 'rejected');
+    store.audit(u.principal, 'upload-rejected', u.id, { reason: 'interrupted' });
+  }
+
+  async function handler(req, res) {
+    const send = (status) => {
+      if (res.headersSent || res.destroyed) return;
+      res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ ok: status === 201 }) + '\n');
+    };
+    const m = TOKEN_RE.exec(req.url || '');
+    if (!m) return send(404);
+    if (req.method !== 'PUT') return send(405);
+    const up = store.uploadByTokenHash(hashToken(m[1]));
+    if (!up) return send(404);
+    if (up.state !== 'pending') return send(409);
+    if (stamp(now()) >= up.expires_at) {
+      store.setUploadState(up.id, 'expired');
+      store.audit(up.principal, 'upload-expired', up.id);
+      return send(410);
+    }
+    if (!store.claimUpload(up.id)) return send(409);
+
+    const part = path.join(incoming, `${up.id}.part`);
+    const reject = (status, reason) => {
+      fs.rmSync(part, { force: true });
+      store.setUploadState(up.id, 'rejected');
+      store.audit(up.principal, 'upload-rejected', up.id, { reason });
+      res.on('finish', () => req.destroy());
+      send(status);
+    };
+    const declared = req.headers['content-length'];
+    if (declared !== undefined && Number(declared) !== up.bytes) return reject(Number(declared) > up.bytes ? 413 : 400, 'size');
+
+    const hash = crypto.createHash('sha256');
+    let count = 0;
+    const meter = new Transform({
+      transform(chunk, _enc, cb) {
+        count += chunk.length;
+        if (count > up.bytes) return cb(Object.assign(new Error('too large'), { tooLarge: true }));
+        hash.update(chunk);
+        cb(null, chunk);
+      },
+    });
+    try {
+      await pipeline(req, meter, fs.createWriteStream(part, { flags: 'wx', mode: 0o600 }));
+    } catch (e) {
+      return reject(e && e.tooLarge ? 413 : 400, e && e.tooLarge ? 'size' : 'aborted');
+    }
+    if (count !== up.bytes) return reject(400, 'size');
+    if (hash.digest('hex') !== up.sha256) return reject(422, 'sha256');
+    const dir = path.join(kept, up.id);
+    fs.mkdirSync(dir, { mode: 0o700 });
+    const dest = path.join(dir, 'input');
+    fs.renameSync(part, dest);
+    fs.chmodSync(dest, 0o400);
+    store.finalizeUpload(up.id, dest);
+    store.audit(up.principal, 'upload-finalized', up.id, { bytes: count });
+    send(201);
+  }
+
+  const listener = (req, res) => {
+    handler(req, res).catch(() => {
+      if (!res.headersSent && !res.destroyed) {
+        res.writeHead(500, { Connection: 'close' });
+        res.end();
+      }
+    });
+  };
+  const tls = config.upload.tls;
+  const server = tls ? https.createServer({ cert: fs.readFileSync(tls.certFile), key: fs.readFileSync(tls.keyFile) }, listener) : http.createServer(listener);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(config.upload.port, config.upload.host, resolve);
+  });
+  const timer = setInterval(() => {
+    try {
+      sweepUploads({ config, store, now });
+    } catch {
+      // 次の回でやり直す
+    }
+  }, 60 * 60 * 1000);
+  timer.unref();
+  sweepUploads({ config, store, now });
+
+  return {
+    port: server.address().port,
+    close() {
+      clearInterval(timer);
+      server.closeAllConnections();
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}

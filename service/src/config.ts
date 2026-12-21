@@ -1,0 +1,108 @@
+// 常駐サービスの管理設定（repo の外に置く JSON）。製品の登録・主体の権限・受け渡し口・socket を決める。
+// 製品の違いは、ここの登録値だけで表す（code に製品名の分岐を書かない）。
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const KINDS = Object.freeze(['app-archive', 'cli-archive', 'source-archive']);
+export const PERMS = Object.freeze(['upload', 'verify', 'publish']);
+export const METHODS = Object.freeze(['adhoc', 'self-signed', 'developer-id']);
+
+const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const PRINCIPAL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export class ConfigError extends Error {}
+
+function bad(message) {
+  throw new ConfigError(`管理設定が不正: ${message}`);
+}
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+function absPath(v, name) {
+  if (typeof v !== 'string' || !path.isAbsolute(v)) bad(`${name} は絶対 path`);
+  return v;
+}
+function posInt(v, name) {
+  if (!Number.isSafeInteger(v) || v <= 0) bad(`${name} は正の整数`);
+  return v;
+}
+
+function normalizeProject(id, p) {
+  if (!ID_RE.test(id)) bad(`製品の ID ${JSON.stringify(id)}`);
+  if (!isObj(p)) bad(`projects.${id}`);
+  if (!Array.isArray(p.kinds) || p.kinds.length === 0 || p.kinds.some((k) => !KINDS.includes(k))) bad(`projects.${id}.kinds`);
+  if (!isObj(p.signing) || !METHODS.includes(p.signing.method)) bad(`projects.${id}.signing.method は ${METHODS.join('・')} のどれか`);
+  const grants = {};
+  for (const [who, perms] of Object.entries(isObj(p.grants) ? p.grants : {})) {
+    if (!PRINCIPAL_RE.test(who)) bad(`projects.${id}.grants の主体 ${JSON.stringify(who)}`);
+    if (!Array.isArray(perms) || perms.some((x) => !PERMS.includes(x))) bad(`projects.${id}.grants.${who}`);
+    grants[who] = [...new Set(perms)];
+  }
+  const d = isObj(p.distribution) ? p.distribution : {};
+  const visibility = d.visibility ?? 'private';
+  if (visibility !== 'public' && visibility !== 'private') bad(`projects.${id}.distribution.visibility`);
+  const returnUrls = d.returnUrls === true;
+  if (returnUrls && visibility !== 'public') bad(`projects.${id}.distribution: 非公開の製品は URL を返せない`);
+  return {
+    kinds: [...p.kinds],
+    maxBytes: posInt(p.maxBytes, `projects.${id}.maxBytes`),
+    arch: Array.isArray(p.arch) ? [...p.arch] : null,
+    signing: { ...p.signing },
+    grants,
+    distribution: { ...d, channel: typeof d.channel === 'string' ? d.channel : 'verification', visibility, returnUrls },
+  };
+}
+
+export function normalizeConfig(raw) {
+  if (!isObj(raw)) bad('object でない');
+  const dataDir = absPath(raw.dataDir, 'dataDir');
+  if (!Array.isArray(raw.sockets) || raw.sockets.length === 0) bad('sockets が無い');
+  const sockets = raw.sockets.map((s, i) => {
+    if (!isObj(s)) bad(`sockets[${i}]`);
+    const principal = s.principal ?? null;
+    if (principal !== null && (typeof principal !== 'string' || !PRINCIPAL_RE.test(principal))) bad(`sockets[${i}].principal`);
+    const mode = s.mode === undefined ? 0o600 : Number.parseInt(String(s.mode), 8);
+    if (!(mode >= 0 && mode <= 0o777)) bad(`sockets[${i}].mode`);
+    return { path: absPath(s.path, `sockets[${i}].path`), principal, mode };
+  });
+  if (new Set(sockets.map((s) => s.path)).size !== sockets.length) bad('sockets の path が重なっている');
+  const u = isObj(raw.upload) ? raw.upload : {};
+  const listen = isObj(u.listen) ? u.listen : {};
+  const upload = {
+    host: typeof listen.host === 'string' ? listen.host : '127.0.0.1',
+    port: Number.isSafeInteger(listen.port) && listen.port >= 0 ? listen.port : 0,
+    publicBase: typeof u.publicBase === 'string' ? u.publicBase.replace(/\/+$/, '') : null,
+    tls: isObj(u.tls) ? { certFile: absPath(u.tls.certFile, 'upload.tls.certFile'), keyFile: absPath(u.tls.keyFile, 'upload.tls.keyFile') } : null,
+    ttlSeconds: posInt(u.ttlSeconds ?? 1800, 'upload.ttlSeconds'),
+  };
+  const projects = {};
+  for (const [id, p] of Object.entries(isObj(raw.projects) ? raw.projects : {})) projects[id] = normalizeProject(id, p);
+  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), projects };
+}
+
+/** 管理設定を読む。ほかの user が書ける file は読まない。 */
+export function loadConfig(file) {
+  absPath(file, '管理設定の場所');
+  let st;
+  try {
+    st = fs.statSync(file);
+  } catch {
+    bad('file が無い');
+  }
+  if (st.mode & 0o022) bad('ほかの user が書ける file');
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    bad('JSON でない');
+  }
+  return normalizeConfig(raw);
+}
+
+/** 受け渡し先が HTTPS で登録されているか。 */
+export function hasHttpsUpload(config) {
+  try {
+    return new URL(config.upload.publicBase).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
