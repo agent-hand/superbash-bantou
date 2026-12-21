@@ -28,6 +28,16 @@
         ],
         "network": true
       }
+    },
+    "release": {
+      "entry": "dist/cli.mjs",
+      "module": "dist/main.mjs",
+      "sandbox": {
+        "write": [
+          "$TMPDIR"
+        ],
+        "network": true
+      }
     }
   },
   "commands": [
@@ -614,6 +624,145 @@
               }
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "release",
+      "description": "認可済みのリリースの受付と照会の窓口。常駐サービスへ頼むだけで、この command 自身は build・署名・公開をしない。署名方式・entitlements・配布先は製品の登録で決まり、引数では受けない。鍵・公開の資格・非公開の配布先は出力に出さない。",
+      "category": "publish",
+      "tool": "release",
+      "version": "0.7.0",
+      "subcommands": [
+        {
+          "name": "prepare-upload",
+          "description": "Git なしの入力（成果物・source の archive）の受け渡し口を 1 つ発行する。返る upload の method・url・headers のとおりに、呼ぶ側が file を HTTP で 1 回だけ送る（MCP の引数や出力に file の中身を載せない）。url は期限つき・書き込み専用の秘密で、会話・報告・Issue に転載しない。サービスは受けた物の大きさと SHA-256 を計算し直し、宣言と合った時だけ upload_id を確定する。その後 release submit の uploadId に upload_id を渡す。",
+          "spec": {
+            "usage": "release prepare-upload --project <id> --version <version> --kind <kind> --bytes <bytes> --sha256 <hex>",
+            "in": {
+              "options": {
+                "project": {
+                  "flag": "--project",
+                  "type": "string",
+                  "description": "登録済みの製品の ID（英小文字・数字・-）。必須"
+                },
+                "version": {
+                  "flag": "--version",
+                  "type": "string",
+                  "description": "製品の版（英数字と . + -、先頭は英数字）。必須"
+                },
+                "kind": {
+                  "flag": "--kind",
+                  "type": "string",
+                  "description": "app-archive・cli-archive・source-archive のどれか。必須"
+                },
+                "bytes": {
+                  "flag": "--bytes",
+                  "type": "string",
+                  "description": "送る file の大きさ（byte。正の整数）。必須"
+                },
+                "sha256": {
+                  "flag": "--sha256",
+                  "type": "string",
+                  "description": "送る file の SHA-256（hex 64 文字、小文字）。必須"
+                }
+              },
+              "positionals": []
+            },
+            "out": {
+              "stdout": {
+                "format": "json",
+                "description": "{ ok: true, upload_id, expires_at, upload: { method, url, headers } }。失敗は { ok: false, error_code, error }"
+              },
+              "stderr": "失敗の時だけ error_code を 1 行",
+              "exitCodes": {
+                "0": "受け渡し口を発行した",
+                "1": "サービスが要求を拒否した（stdout の error_code に理由）",
+                "2": "使い方の誤り（引数の形・組み合わせ）",
+                "4": "常駐サービスに届かない、入口の設定の誤り（error_code は service-unavailable）"
+              }
+            }
+          }
+        },
+        {
+          "name": "submit",
+          "description": "リリースのジョブを受け付けて、すぐ返る（署名・公開の完了は待たない）。mode は verify（署名と検証まで。外へ出さない）か publish（登録済みの配布先へ出す。実際に公開される）。入力は uploadId（release prepare-upload で確定した受付）か commit（登録済みの repo の完全な commit ID）のどちらか 1 つ。同じ製品・版・mode・入力の再呼び出しは同じ job_id を返し、失敗したジョブなら済んでいない工程だけを続ける（二重に公開しない）。publish は同じ入力の verify の合格と公開の権限が要る。受付の成功は署名・公開の成功ではない。結果は release status で読む。",
+          "spec": {
+            "usage": "release submit --project <id> --version <version> --mode <verify|publish> (--upload-id <id> | --commit <sha>)",
+            "in": {
+              "options": {
+                "project": {
+                  "flag": "--project",
+                  "type": "string",
+                  "description": "登録済みの製品の ID（英小文字・数字・-）。必須"
+                },
+                "version": {
+                  "flag": "--version",
+                  "type": "string",
+                  "description": "製品の版（英数字と . + -、先頭は英数字）。必須"
+                },
+                "mode": {
+                  "flag": "--mode",
+                  "type": "string",
+                  "description": "verify（署名と検証まで）か publish（登録済みの配布先へ出す）。必須"
+                },
+                "uploadId": {
+                  "flag": "--upload-id",
+                  "type": "string",
+                  "description": "release prepare-upload が返し、送信で確定した upload_id。commit とどちらか 1 つ"
+                },
+                "commit": {
+                  "flag": "--commit",
+                  "type": "string",
+                  "description": "登録済みの repo の完全な commit ID（hex 40 文字、小文字）。uploadId とどちらか 1 つ"
+                }
+              },
+              "positionals": []
+            },
+            "out": {
+              "stdout": {
+                "format": "json",
+                "description": "{ ok: true, job_id, state, deduplicated }。失敗は { ok: false, error_code, error }"
+              },
+              "stderr": "失敗の時だけ error_code を 1 行",
+              "exitCodes": {
+                "0": "受け付けた（署名・公開の結果ではない）",
+                "1": "サービスが要求を拒否した（stdout の error_code に理由）",
+                "2": "使い方の誤り（引数の形・組み合わせ）",
+                "4": "常駐サービスに届かない、入口の設定の誤り（error_code は service-unavailable）"
+              }
+            }
+          }
+        },
+        {
+          "name": "status",
+          "description": "ジョブの状態を読む。state は queued・validating・building・signing・verifying・publishing・published・succeeded・failed。succeeded だけが完了（publish では Cask の反映と公開物の取り直しの照合まで済んだ時）。failed の時は stage・error_code・blocker（止まった工程と、再開できるか）を見て、直してから同じ release submit を呼び直す。機械は error_code を読む（error は伏せ字済みの 1 行）。ほかの主体のジョブは見えない。",
+          "spec": {
+            "usage": "release status --job-id <id>",
+            "in": {
+              "options": {
+                "jobId": {
+                  "flag": "--job-id",
+                  "type": "string",
+                  "description": "release submit が返した job_id。必須"
+                }
+              },
+              "positionals": []
+            },
+            "out": {
+              "stdout": {
+                "format": "json",
+                "description": "{ ok: true, job_id, project, version, mode, state, stage?, error_code?, error?, blocker?: { stage, step, resumable }, input: { kind, sha256, bytes }, signing?: { method: adhoc|self-signed|developer-id, verified }, artifacts: [{ name, sha256, bytes }], distribution?: { channel, visibility, reconciled, urls, ref? }, timestamps }。失敗は { ok: false, error_code, error }"
+              },
+              "stderr": "失敗の時だけ error_code を 1 行",
+              "exitCodes": {
+                "0": "状態を出した（ジョブが failed でも 0。state を読む）",
+                "1": "サービスが要求を拒否した（stdout の error_code に理由）",
+                "2": "使い方の誤り（引数の形・組み合わせ）",
+                "4": "常駐サービスに届かない、入口の設定の誤り（error_code は service-unavailable）"
+              }
+            }
+          }
         }
       ]
     }

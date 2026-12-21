@@ -60,7 +60,7 @@ function compareNode(label, node, cmd) {
   }
 }
 
-for (const tool of ['macbuild', 'publish']) {
+for (const tool of ['macbuild', 'publish', 'release']) {
   test(`${tool}: main.ts は定義だけ（読み込んでも走らない）で、manifest と同じ木・説明・引数を持つ`, () => {
     const { main } = loadDef(tool);
     const tops = manifest.commands.filter((c) => c.tool === tool);
@@ -107,7 +107,7 @@ test('manifest の flag は citty の kebab の flag と同じ（--target-dir・
   assert.equal(argv.kebab('targetDir'), 'target-dir');
   assert.equal(argv.kebab('dryRun'), 'dry-run');
   assert.equal(argv.kebab('notesFile'), 'notes-file');
-  for (const tool of ['macbuild', 'publish']) {
+  for (const tool of ['macbuild', 'publish', 'release']) {
     const { main, argv: a } = loadDef(tool);
     for (const l of leaves(manifest, tool)) {
       let cmd = main;

@@ -24,6 +24,9 @@ const TOOLS_OF = {
   'macbuild sign': ['codesign'],
   'macbuild upload': [],
   'macbuild release': ['codesign', 'gh'],
+  'release prepare-upload': [],
+  'release submit': [],
+  'release status': [],
 };
 
 // 説明の文に出る道具の名前の語彙（これが文に出たら、その葉が使う道具でなければならない）。
@@ -33,7 +36,7 @@ function named(text) {
   return VOCAB.filter((w) => new RegExp(`(?<![\\w-])${w}(?![\\w-])`).test(text));
 }
 
-const all = [...leaves(manifest, 'macbuild'), ...leaves(manifest, 'publish')];
+const all = [...leaves(manifest, 'macbuild'), ...leaves(manifest, 'publish'), ...leaves(manifest, 'release')];
 
 test('表は全部の葉を覆う', () => {
   assert.deepEqual(all.map((l) => l.name).sort(), Object.keys(TOOLS_OF).sort());

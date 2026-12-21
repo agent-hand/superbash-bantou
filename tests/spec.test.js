@@ -48,8 +48,8 @@ test('tools.<名前>.sandbox: superbash 0.4.0 の --sandbox の方針（write �
 
 test('toolconfig.json の tools と、入れ子の commands の木', () => {
   assert.equal(manifest.name, 'superbash-bantou');
-  assert.deepEqual(Object.keys(manifest.tools), ['macbuild', 'publish']);
-  for (const tool of ['macbuild', 'publish']) {
+  assert.deepEqual(Object.keys(manifest.tools), ['macbuild', 'publish', 'release']);
+  for (const tool of ['macbuild', 'publish', 'release']) {
     const entry = path.join(ROOT, 'tools', tool, manifest.tools[tool].entry);
     assert.ok(fs.statSync(entry).isFile(), 'entry が無い');
     fs.accessSync(entry, fs.constants.X_OK); // wrapper は entry を直に起動する
@@ -67,11 +67,12 @@ test('toolconfig.json の tools と、入れ子の commands の木', () => {
       ['npm', 'publish', 'npm'],
       ['github', 'publish', 'github'],
       ['gitea', 'publish', 'gitea'],
+      ['release', 'release', undefined],
     ],
   );
   // 呼ぶ名前（葉の並びの名前）の一覧。古い名前（macbuild-info・npm-publish など）と verdaccio は無い。
   assert.deepEqual(
-    [...leaves(manifest, 'macbuild'), ...leaves(manifest, 'publish')].map((l) => l.name),
+    [...leaves(manifest, 'macbuild'), ...leaves(manifest, 'publish'), ...leaves(manifest, 'release')].map((l) => l.name),
     [
       'macbuild info',
       'macbuild tauri',
@@ -83,6 +84,9 @@ test('toolconfig.json の tools と、入れ子の commands の木', () => {
       'github release create',
       'gitea repo create',
       'gitea release create',
+      'release prepare-upload',
+      'release submit',
+      'release status',
     ],
   );
   assert.ok(!/macbuild-|npm-publish|verdaccio|-create/.test(JSON.stringify(manifest.commands)));
@@ -92,7 +96,7 @@ test('toolconfig.json の tools と、入れ子の commands の木', () => {
     assert.ok(!/\s/.test(node.name), `name に空白: ${name}`);
     assert.equal(typeof node.description, 'string', name);
     if (depth === 1) {
-      assert.ok(['macbuild', 'publish'].includes(node.tool), name);
+      assert.ok(['macbuild', 'publish', 'release'].includes(node.tool), name);
       assert.equal(node.version, '0.7.0', name);
     } else {
       assert.equal(node.tool, undefined, `${name}: tool は上の要素だけ`);
