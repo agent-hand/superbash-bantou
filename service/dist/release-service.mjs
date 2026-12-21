@@ -21,6 +21,9 @@ import path from "node:path";
 var KINDS = Object.freeze(["app-archive", "cli-archive", "source-archive"]);
 var PERMS = Object.freeze(["upload", "verify", "publish"]);
 var METHODS = Object.freeze(["adhoc", "self-signed", "developer-id"]);
+var FORMATS = Object.freeze(["zip", "dmg"]);
+var OUTPUT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
+var VOLUME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,26}$/;
 var ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var PRINCIPAL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 var ConfigError = class extends Error {
@@ -48,6 +51,12 @@ function normalizeProject(id, p) {
     if (!Array.isArray(perms) || perms.some((x) => !PERMS.includes(x))) bad(`projects.${id}.grants.${who}`);
     grants[who] = [...new Set(perms)];
   }
+  const o = isObj(p.output) ? p.output : {};
+  const format = o.format ?? "zip";
+  if (!FORMATS.includes(format)) bad(`projects.${id}.output.format \u306F ${FORMATS.join("\u30FB")} \u306E\u3069\u308C\u304B`);
+  if (format === "dmg" && p.kinds.some((k) => k !== "app-archive")) bad(`projects.${id}.output.format: dmg \u306F app-archive \u3060\u3051`);
+  if (o.name !== void 0 && (typeof o.name !== "string" || !OUTPUT_NAME_RE.test(o.name.replaceAll("{version}", "0")) || o.name.includes("..") || !o.name.endsWith(`.${format}`))) bad(`projects.${id}.output.name`);
+  if (o.volumeName !== void 0 && (typeof o.volumeName !== "string" || !VOLUME_RE.test(o.volumeName))) bad(`projects.${id}.output.volumeName`);
   const d = isObj(p.distribution) ? p.distribution : {};
   const visibility = d.visibility ?? "private";
   if (visibility !== "public" && visibility !== "private") bad(`projects.${id}.distribution.visibility`);
@@ -58,6 +67,7 @@ function normalizeProject(id, p) {
     maxBytes: posInt(p.maxBytes, `projects.${id}.maxBytes`),
     arch: Array.isArray(p.arch) ? [...p.arch] : null,
     signing: { ...p.signing },
+    output: { format, name: o.name ?? null, volumeName: o.volumeName ?? null },
     grants,
     distribution: { ...d, channel: typeof d.channel === "string" ? d.channel : "verification", visibility, returnUrls }
   };
@@ -1400,6 +1410,47 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       }
     }
   }
+  function outputOf(ctx) {
+    const o = ctx.project.output ?? {};
+    const format = o.format === "dmg" ? "dmg" : "zip";
+    const name = (typeof o.name === "string" ? o.name : `${ctx.projectId}-{version}-signed.${format}`).replaceAll("{version}", ctx.job.version);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/.test(name) || name.includes("..")) throw new StageError("signature-mismatch", "\u914D\u308B\u7269\u306E\u540D\u524D\u304C\u4E0D\u6B63", { step: "output-name", resumable: false });
+    return { format, name, volumeName: typeof o.volumeName === "string" ? o.volumeName : null };
+  }
+  function packDmg(ctx, state, out, volumeName) {
+    const w = workOf(ctx);
+    const tree = path6.join(w, "tree");
+    const fail = (step, r2, resumable = true) => new StageError("signature-mismatch", `dmg \u306E\u68B1\u5305\u304C\u5931\u6557\uFF08${step}\uFF09: ${String(r2 && (r2.stderr || r2.message) || "").trim().slice(-300)}`, { step, resumable });
+    if (state.layout !== "app") throw fail("dmg-layout", null, false);
+    const entries = fs11.readdirSync(tree);
+    if (entries.length !== 1 || entries[0] !== state.root) throw fail("dmg-layout", null, false);
+    const mnt = path6.join(w, "check");
+    const detach = () => {
+      if (runSync("hdiutil", ["detach", "-quiet", mnt], { env, timeout: 12e4 }).ok) return true;
+      return runSync("hdiutil", ["detach", "-quiet", "-force", mnt], { env, timeout: 12e4 }).ok;
+    };
+    if (fs11.existsSync(mnt)) detach();
+    fs11.rmSync(mnt, { recursive: true, force: true });
+    const vol = volumeName ?? state.root.replace(/\.app$/, "");
+    let r = runSync("hdiutil", ["create", "-quiet", "-volname", vol, "-srcfolder", tree, "-format", "UDZO", "-ov", out], { env, timeout: 9e5 });
+    if (!r.ok) throw fail("dmg-create", r);
+    r = runSync("hdiutil", ["verify", "-quiet", out], { env, timeout: 6e5 });
+    if (!r.ok) throw fail("dmg-verify", r);
+    fs11.mkdirSync(mnt, { recursive: true, mode: 448 });
+    r = runSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mnt, out], { env, timeout: 3e5 });
+    if (!r.ok) {
+      fs11.rmSync(mnt, { recursive: true, force: true });
+      throw fail("dmg-attach", r);
+    }
+    let detached = false;
+    try {
+      checkTree(ctx, mnt, state);
+    } finally {
+      detached = detach();
+      if (detached) fs11.rmSync(mnt, { recursive: true, force: true });
+    }
+    if (!detached) throw fail("dmg-detach", null);
+  }
   return {
     /** 展開の検査（全内容と CRC）。ここでは展開しない。 */
     async validating(ctx) {
@@ -1423,8 +1474,13 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       const outDir = path6.join(w, "out");
       fs11.rmSync(outDir, { recursive: true, force: true });
       fs11.mkdirSync(outDir, { recursive: true, mode: 448 });
-      const name = `${ctx.projectId}-${ctx.job.version}-signed.zip`;
+      const { format, name, volumeName } = outputOf(ctx);
       const out = path6.join(outDir, name);
+      if (format === "dmg") {
+        packDmg(ctx, state, out, volumeName);
+        fs11.chmodSync(out, 256);
+        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs11.statSync(out).size }] };
+      }
       await packApp(path6.join(w, "tree", state.root), out);
       const check = path6.join(w, "check");
       fs11.rmSync(check, { recursive: true, force: true });

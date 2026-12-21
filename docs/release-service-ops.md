@@ -35,6 +35,7 @@
 
 - `sockets[]` の 1 件ごとに主体（`principal`）を決める。主体は MCP の引数では受け取らない。
 - `projects.<名前>` に、受ける種類（`kinds`）・上限（`maxBytes`）・期待する arch・署名（`signing.method` と、要る時は `identity`・`identifier`）・主体ごとの権限（`grants`）・配布（`distribution`）を書く。
+- 配る物の形は `projects.<名前>.output` で決める（省けば zip）。`format` は `zip` か `dmg`（`dmg` は `app-archive` だけ）、`name` は配る物の名前（`{version}` を版に置き換える。拡張子は `format` と同じ）、`volumeName` は dmg の volume の名前（省けば app の名前）。dmg は `hdiutil create`（UDZO）で作り、`hdiutil verify` の後、読み取り専用で mount した中身の署名をもう一度確かめる。Finder も GUI も使わない。
 - 権限は `upload`・`verify`・`publish` を別々に与える。検証だけの主体には `publish` を与えない。
 - 署名方式は登録値だけで決まる。登録された方式の鍵が無ければ `signing-key-unavailable` で止まり、ほかの方式へは落ちない。
 - 製品の違いは、この登録値だけで表す。共通の code には製品の名前を書かない。

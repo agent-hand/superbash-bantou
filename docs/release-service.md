@@ -106,6 +106,7 @@ Git なしの入力の受け渡し口を 1 つ発行する。
 
 - `distribution.urls` は、製品の登録で「返してよい」とした URL だけ。非公開の製品では空で、`distribution.ref` に伏せた参照 ID だけを返す。
 - `signing.method` は `adhoc`・`self-signed`・`developer-id` のどれか。登録された方式と実際の署名が違えば失敗にし、別の方式へは落とさない。
+- `artifacts` の形（zip か dmg）と名前は、製品の登録（`output`）で決まり、要求からは受けない。省けば `<製品>-<版>-signed.zip`。dmg は作った後に検査し、mount した中身の署名を照合してから成果物にする。
 - ほかの主体のジョブは見えない（`job-not-found` と同じ応答）。
 
 ### 3.4 終了 code
