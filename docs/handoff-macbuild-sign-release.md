@@ -1,0 +1,130 @@
+# handoff: macbuild の署名リリース（一時 URL とキー）
+
+日付: 2026-12-06。実装する。版は 0.7.0。作業ツリーは `superbash-bantou/`。開始時の `main` は `origin/main` の `5e81270` で、未追跡の `docs/` があった。
+
+`docs/macbuild-sign-release.md` と違う動きをしない。この handoff とその文書が食い違ったら、文書が正。手順は文書の「実装前に固定した手順」に固定した。それ以外を code で足さない。
+
+## 今回更新した決め
+
+- 一時 URL を発行する方式で進める。zip をコマンドへ直接渡す案は今回は採らない。
+- `upload` は URL と短いキーを発行する。リモートは URL へ zip を POST する。
+- `release <key>` は、mac200 に保存済みの zip をローカルで参照する。同じ mac200 へ HTTP で取り直さない。upload の URL に GET の受け口は作らない。
+- URL の末尾の token は 32 byte の乱数の hex のまま。短いキーとは別物。キーは HTTP の認証には使わない。
+- 呼ぶ側が元から持つ http/https の成果物 URL を `release` に渡す用途は残す。
+
+## 読む順
+
+1. `docs/macbuild-sign-release.md`（決めの全文）
+2. この handoff
+3. 写す先: `tools/macbuild/src/lib/sign.ts`、`codesign.ts`、`config.ts`、`secrets.ts`、`proc.ts`、`errors.ts`、`module.ts`、`main.ts`
+4. flag の綴り: `.manifest/toolconfig.json` の `github release create`。`tools/publish/src/command/github/release/create.ts` の args は key だけ。flag 文字列は manifest が正で、この handoff では発明しない。
+5. リリースの呼び方: `tools/publish/src/lib/github.ts` の `releaseCreate`。macbuild から publish の module を import しない。`gh` の argv の意味だけ写す。
+
+## 実装時の範囲
+
+葉を 2 つ足す。版は実装するコミットで 0.7.0。
+
+- `macbuild upload` … mac200 上で一時 HTTP の受け口を開き、zip を 1 回受ける。受信前に stderr に `macbuild: upload: <url>` と `macbuild: upload-key: <key>` を各 1 行出す。stdout は終了時の JSON 1 つだけ。
+- `macbuild release` … キーからローカルの受信済み zip を確保する。または、呼ぶ側が元から持つ http/https の URL から zip を取る。中の code を署名し、host の `gh` で GitHub release の asset にする。
+
+呼ぶ順は文書の「呼ぶ順」。superbash 本体はこの作業ディレクトリに無い。本体は触らない。発行は macbuild の葉が行う。
+
+## やってはいけないこと
+
+- 一時 URL が今無いことを理由に、発行を作らない。発行がこの話の肝。
+- 短いキーを URL の token と兼用する、HTTP の認証に使う、任意の file path として扱う。
+- キーから upload の URL を復元し、HTTP で取り直す。
+- `macbuild sign` の「外側を 1 回 codesign」を `release` に流用する。中の Mach-O と bundle は未署名か別 identity のまま残り、`--verify --deep --strict` が通らない。
+- `codesign --deep --sign` を使う。順が逆になり、一部の code を落とす。深い方から署名し、最後に外側の `.app`。
+- 未署名の code に `--preserve-metadata` を付ける（codesign が失敗する）。その code だけ preserve を外す。flag は足さない。外側に渡した `entitlements` は外側だけ。
+- 公証・staple・Gitea・署名済み zip の一時 HTTP 配布・notes 本文の文字列渡し・upload の寿命を release 成功に束縛すること。文書の「範囲外」にある。
+- 決めの文書より先に実装する。範囲を広げる実装は、文書を直す前にしない。
+
+## 署名
+
+文書の「署名の範囲」が正。各 code の引数の種類は今の `sign` と同じ（`codesign.ts` の `PRESERVE`、identity のときだけ timestamp、ad-hoc は timestamp なし、hardened runtime は無条件に付けない）。
+
+確かめは外側に `codesign --verify --strict --deep`。中の code が一つでも期待の種類（identity なら certificate、無ければ adhoc）でなければ失敗。Authority と TeamIdentifier は出力しない。
+
+identity は host の設定から codesign に渡すだけ。引数、出力、URL、log に出さない。失敗 message は今の sign と同じく伏せる。upload の token も伏せる（`<upload-token>`）。入力の url を stderr にそのまま出さない。URL の案内の 1 行だけが例外。短いキーに URL の token を含めない。
+
+## upload とキーの境界
+
+- URL は実行時に scheme・host・port・token を繋ぐ。source に `http://` の直後が英数の定数を置かない（`tests/static.test.js` の既存の禁止。実装前にそのテストの文言を読む）。
+- token は 32 byte の乱数の hex。query も fragment も付けない。
+- 既定 listen は `127.0.0.1:0`。`0.0.0.0` と `::` は `--advertise` が無ければ終了 2。届く名前を推測しない。
+- TLS はしない。firewall は変えない。
+- 保存は `$TMPDIR`。TTL 既定 60 分。上限既定 4 GiB。設定 file に listen も URL も置かない。
+- キーと保存物の対応情報は、同じ実行ユーザーの別プロセスが解決できる、所有者だけが読み書きできる一時領域に置く。host の設定 file には置かない。
+- キーは受信前に発行する。受信・検査の完了前は利用不可。不明・未受信・期限切れのキーは `release` で終了 2。待たない。
+- 終了時の JSON の `uploadUrl` は token を伏せる。キーは `uploadKey` として残してよい。
+- TTL で受け口を閉じ、受信 zip とキーの対応情報を消す。release の成功では寿命を変えない。
+- zip は `.app` が 1 つ。`..`、絶対 path、展開先の外へ出る symlink は終了 2。dmg 単体は受けない。
+- `macbuild tauri` の lock は取らない。
+
+## release の境界
+
+- 必須 positional の `source` はキーまたは http/https の成果物 URL。キーならローカル参照。URL なら userinfo・query・fragment は不可。URL 検査の意味は `tools/publish/src/lib/common.ts` の `normalizeUrl` と同じ。code は写してよいが、publish を import しない。
+- キーの場合は TTL 内に `release` 自身の作業領域へ保存物を確保する。その後の署名とリリースを upload の TTL による削除と競合させない。
+- 必須のリリース引数は `repo` と `tag`。任意は `title`、`notesFile`、`target`、`draft`、`prerelease`。`assets` は渡させない。署名した zip をこの葉が 1 つ付ける。
+- `github release create` の args key（`tools/publish/src/command/github/release/create.ts`）: `title`、`notesFile`、`target`、`draft`、`prerelease`、`assets`（string。`release` では出さない）、positional の `repo`、`tag`。flag の綴りは manifest。
+- 出力の release URL は `gh` が返した物だけ。`https://github.com/...` を組み立てない。
+- 署名の後に `gh` が失敗しても、署名済み zip の path は消さない。upload の TTL の削除対象にしない。既にある release への上書きはしない。
+- 子 process は引数の配列。shell を通さない。子の環境は `scrubEnv`。
+
+## 終了 code
+
+文書どおり。upload は codesign も `gh` も要らない。release の 2 には不明・未受信・期限切れのキーを含む。release の 4 は darwin 以外、codesign が無い、`gh` が無い、host の設定の誤り。
+
+## 実装時に合わせる固定
+
+行番号や過去の検索結果は当てにせず、編集前に再検索すること。
+
+- `.manifest/toolconfig.json` の葉、usage、exitCodes。`macbuild sign` の usage は `macbuild sign [--entitlements <plist>] [--no-timestamp] <path>`。
+- `tests/spec.test.js` の葉の名前と version `0.7.0`。
+- `tests/citty.test.js`。manifest の args と citty の定義を照合する。`--no-xxx` は boolean の xxx（default: true）。
+- `tests/argv.test.js`。`macbuild sign` の argv 例がある。新しい葉の argv を足す。
+- `tests/exitcodes.test.js`。`'macbuild sign': ['codesign']` がある。
+- `tests/static.test.js` の `http://` 定数の禁止。ファイルを読んでから URL を組む。
+- README の葉の表と、秘密を伏せる節。
+- `package.json` の `0.7.0` と、各 command の version が `main` の `meta.version` と同じ、という citty の照合。
+
+テストは偽の codesign と偽の `gh` で足す。実在の identity も実在の repo も要らない。既存の偽は `tests/helpers/env.js` の `FAKE`。
+
+## 手順は文書に固定済み
+
+`docs/macbuild-sign-release.md` の「実装前に固定した手順」が正。要約:
+
+- キーは 16 byte の hex（32 文字）。token は 64 文字。衝突は 8 回まで掲き直し、だめなら終了 1。
+- 保存は `$TMPDIR/superbash-bantou-upload/keys/<key>/`（`0700`、file は `0600`）。`meta.json` の `pending` → 検査後 `ready`。
+- `release` は作業 dir へ copy してから署名する。コピー中に消えたら終了 2。署名済み zip は upload が消さない。
+- zip は Node の zlib。`unzip` と `ditto` は使わない。
+- Mach-O の magic と bundle 拡張子は文書の一覧だけ。未署名は `code object is not signed at all`。
+- `gh` の argv は publish の `releaseCreate` と同じ意味。flag の綴りは manifest。リダイレクトは追わない。
+
+## 検証
+
+文書更新後は 2 文書と実装の整合、0.7.0 の版番号の一致を確認する。検証ログは静的検査の走査対象になるため、repo 内に生のテスト出力を書かない。出力はメモリで受け、表示時もローカル home path を伏せる。
+
+実装時は `npm test` の前に `npm run build`（`scripts/build.mjs`。テストは `tools/macbuild/dist/cli.mjs` を起動する）。darwin 以外では upload も release も終了 4 で、受信サーバーは立てない。
+
+## 再開時の進捗チェックポイント
+
+この節は上の実装前の記述より新しい作業状況。実装完了・公開済みを意味しない。
+
+- package と manifest は作業ツリーで 0.7.0。upload/release の葉と取得・zip・保存・内部署名の実装が追加されている。未コミットの既存変更を戻さない。
+- publish の版固定テストを 0.7.0 に合わせ、argv の upload/release 往復ケースを追加した。
+- `tests/helpers/app-release.js` と `tests/upload.test.js` を追加。直近の upload 単体実行は 8 件中 pass 7 / fail 0 / skip 1（darwin）。TTL 引数の二重指定はテスト側を修正済み。
+- `tests/release.test.js` を追加済み。偽の codesign/gh、ローカル HTTP、ローカルキーによるテストを含め、直近の全テストは darwin 上で 112 件中 pass 111 / fail 0 / skip 1。直前に build も成功済み。skip は darwin 以外向けのケース。
+- zip の切断・local header 不一致・central directory の位置・Unicode 正規化後の重複・dir の内容を拒否する境界テストを追加した。
+- upload → POST → release の連携テストを追加。受信前のキーでは署名・公開せず、受信後は参照でき、TTL 後は upload の保存物だけ消えて署名済み asset が残ることを、偽の codesign/gh で確認した。
+- release の失敗時 asset 保持、秘密の伏せ、内部署名の順序、キー状態、URL の redirect/サイズ制限をテストした。実在の署名や公開の成功を意味しない。
+- 全テストで一度失敗した原因は、repo 内の検証ログに残ったローカル home path。既存ログの該当部分を伏せ、出力をメモリに受けて再実行し成功。静的検査は緩めていない。
+- `git diff --check` は成功。ただし `git diff --stat` に未追跡の実装・テスト・docs は含まれないため、それだけで変更全体を確認済みとしない。
+- 決め文書と handoff の版・検証件数を更新。zip・キー保存・内部署名の実装を読み、境界・連携テストを補って全テストを再実行した。README の command 表を分断していた空行も修正済み。
+- package.json と package-lock.json の本体・root package の版はすべて 0.7.0 と確認済み。未追跡は 16 files で、既存の `.test-results.log` と `.upload-test-results.log` を含む。これらのログは今回の検証出力先には使っていない。
+- 未追跡を含む変更ファイル一覧を確認し、`npm pack --dry-run --ignore-scripts --json` で配布対象を照合した。配布対象は 64 files。manifest と macbuild/publish の両 dist は欠落なし。upload/release の新規 source も含まれる。検証ログ・node_modules・.git の混入なし。package の files は `.manifest/` と `tools/` で、docs と tests は配布対象外。
+- 配布確認後の `git diff --check` は成功。直近の build と全テストは成功（darwin: 112 件中 pass 111 / fail 0 / skip 1）。この追記後にも差分の空白検査を行う。
+- ローカルの実装・自動テスト・配布対象の確認まで実施済み。実在の identity による署名、実際の GitHub release 作成、リモートからの転送は未検証。stage・commit・push・公開は行っていない。次に実環境検証へ進む場合は、対象と実行許可を確認してから行う。
+- 実在の identity・repo は使わない。公開・push・release の実行は行っていない。
+- 進捗の handoff 更新は依頼どおり 10 ターン時と 18 ターン時に行う。省略された履歴があり通算の正確な位置は不明なため、このチェックポイント以降の応答を起点に数え直し、10・18 ターンで更新する。

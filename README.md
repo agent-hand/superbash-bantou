@@ -1,8 +1,10 @@
 # superbash-bantou
 
-[superbash](https://github.com/agent-hand/superbash) の toolset（0.6.3）。mac でしか出来ない build（Tauri）と codesign の署名（`macbuild` の下に `info`・`tauri`・`sign`）、npm の package の公開と GitHub・Gitea の repo・release の作成（`npm`・`github`・`gitea` の下のサブコマンド）を、MCP の道具 `superbash-command` の command として出す。
+[superbash](https://github.com/agent-hand/superbash) の toolset（0.7.0）。mac でしか出来ない build（Tauri）と codesign の署名（`macbuild` の下に `info`・`tauri`・`sign`・`upload`・`release`）、npm の package の公開と GitHub・Gitea の repo・release の作成（`npm`・`github`・`gitea` の下のサブコマンド）を、MCP の道具 `superbash-command` の command として出す。
 
 **使える superbash の版: 0.2.0 以上。** 0.3.0 以降の manifest は入れ子のサブコマンド（superbash 0.2.0 で対応）で書いてあり、0.1.x は読めない（群に `spec` が無いので「形が不正」で止まるか、`subcommands` を黙って捨てる）。呼ぶ名前は `macbuild info` のように空白で区切った並び。
+
+0.7.0 は、`macbuild upload` と `macbuild release` を追加した版。一時 POST URL で app の zip を受け、ローカル参照用キーまたは既存の成果物 URL から取得して、中の code を深い順に署名・検証し、GitHub release を作る。公証・staple はしない。
 
 0.6.3 は、`macbuild tauri` の build の process に環境変数 `CI=true` を渡すようにした版。Tauri の bundler は `CI=true` の時だけ dmg の Finder の段（osascript）を飛ばすので、launchd の裏の常駐の process からでも dmg の段で「Finder を制御する許可」の確認待ちで落ちない（その代わり dmg の背景・icon の配置は付かない）。呼ぶ側の `CI` の値は上書きする。引数・署名・log・終了 code は 0.6.2 と同じ。
 
@@ -27,7 +29,7 @@
 ## 構成
 
 ```
-.manifest/toolconfig.json   定義（正本。入れ子）。上の要素 4 つ（macbuild・npm・github・gitea）、呼べる葉 8 つの spec
+.manifest/toolconfig.json   定義（正本。入れ子）。上の要素 4 つ（macbuild・npm・github・gitea）、呼べる葉 10 つの spec
 tools/<名前>/src/main.ts    citty の定義（`export const main`。定義だけで、読み込んでも走らない）
 tools/<名前>/src/module.ts  module（`export { main }` と `export async function run(rawArgs)`。`runCommand` で呼び、終了 code を返す。使い方の誤りは 2。`-h` を値として紛れさせない）
 tools/<名前>/src/cli.ts     入口（`run(process.argv.slice(2))` の結果を終了 code にするだけ）
@@ -48,6 +50,12 @@ tests/                      node:test の test と、Tauri の最小の雛形（
 | `macbuild info` | `info` | 無し | xcodebuild・codesign・sccache・cargo・rustc・node・cargo-tauri の有無と版、署名の設定の有無（値は出さない）、lock の状態を JSON で出す |
 | `macbuild tauri` | `tauri` | `project`（必須）、`target`、`bundles`、`debug`、`targetDir` | project の dir で `tauri build --ci` を行い、host の identity（無ければ ad-hoc）で署名させ、codesign で確かめる。conf の場所は Tauri の CLI が探す |
 | `macbuild sign` | `sign` | `path`（必須）、`entitlements`、`noTimestamp` | 成果物を host の identity（無ければ ad-hoc）で署名し直し、codesign で確かめる |
+| `macbuild upload` | `upload` | `listen`、`advertise`、`ttl`、`maxBytes` | 一時 POST URL を発行し、1 回だけ zip を受信・検査。TTL まで保存し、終了時に削除 |
+| `macbuild release` | `release` | `source`・`repo`・`tag`（必須）、`title`、`notesFile`、`target`、`draft`、`prerelease`、`entitlements`、`noTimestamp`、`maxBytes` | app を中から署名・検証し、host の gh で GitHub release を作成。公開失敗でも署名済み zip は残す |
+
+`upload` は `run_in_background: true` で呼ぶ。開始時の stderr に POST URL と `uploadKey` が出る。URL は bearer token を含むため秘密として扱う。HTTP なので、loopback 以外で使う場合は信頼できる接続経路を使う。wildcard の listen には `advertise` が必須。既定 TTL は 3600 秒、受信・展開後の上限は各 4 GiB。`release` がキーを参照する時は upload がまだ生きている必要がある。
+
+`release` はローカル zip の path ではなくキーか http/https の URL を受ける。URL に userinfo・query・fragment は入れない。zip は頂が 1 つの `Name.app/` で、symlink・zip64 は受けない。`entitlements` は外側の app だけに適用し、公証・staple はしない。**実際に GitHub release が作成される。**
 
 すべて stdout に JSON を 1 つ出す。終了 code は 0 成功、1 build・署名・確かめの失敗、2 使い方の誤り、3 lock が取れない（`macbuild tauri` だけ）、4 host の設定の誤り・道具の不足。
 

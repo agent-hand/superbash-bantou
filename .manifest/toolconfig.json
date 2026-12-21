@@ -10,7 +10,10 @@
       "entry": "dist/cli.mjs",
       "module": "dist/main.mjs",
       "sandbox": {
-        "write": ["~", "$TMPDIR"],
+        "write": [
+          "~",
+          "$TMPDIR"
+        ],
         "network": true
       }
     },
@@ -18,7 +21,11 @@
       "entry": "dist/cli.mjs",
       "module": "dist/main.mjs",
       "sandbox": {
-        "write": ["~/.npm", "~/.config/gh", "$TMPDIR"],
+        "write": [
+          "~/.npm",
+          "~/.config/gh",
+          "$TMPDIR"
+        ],
         "network": true
       }
     }
@@ -29,7 +36,7 @@
       "description": "mac でしか出来ない build（Tauri）と codesign の署名の窓口。署名の identity・updater の鍵・公証の資格は host の設定から読み、道具の引数にも出力にも出さない。",
       "category": "build",
       "tool": "macbuild",
-      "version": "0.6.3",
+      "version": "0.7.0",
       "subcommands": [
         {
           "name": "info",
@@ -146,6 +153,132 @@
               }
             }
           }
+        },
+        {
+          "name": "upload",
+          "description": "リモートで作った app の zip を、この host で署名・GitHub 公開するための受け口。呼ぶ MCP ツールは superbash-command。起動例: {\"action\":\"execute\",\"name\":\"macbuild upload\",\"args\":{\"listen\":\"<送信元から到達できるhost>:0\"},\"run_in_background\":true}。listen の host は確認済みのアドレスに置き換え、推測しない。起動応答の id を使い、同じ接続先の superbash-command に {\"action\":\"read_background\",\"job_id\":\"<起動応答のid>\",\"offset\":0,\"max_bytes\":16384} を渡す。read_background は独立したツールではない。開始直後の output（stdout/stderr 混合）から macbuild: upload: <url> と macbuild: upload-key: <key> の2行を取得する。まだ無ければ next_offset を次の offset にして再取得し、分割された行を結合する。upload は受信後も TTL まで動くため、終了や終了時の stdout JSON を待ってはいけない。送信元から、その URL に app の zip を POST し、HTTP 応答で受信・検査の成功を確認する。その後、TTL 内に macbuild release の args.source に短いキーを渡す。URL は POST 専用であり GET には使えない。短いキーと URL の認証 token は別物。token を含む URL は送信にだけ使い、報告やログに転載しない。TTL で受け口を閉じ、保存物とキーを削除する。TLS は提供しないため、信頼できる経路で使う。firewall や常駐設定を変更しない。",
+          "spec": {
+            "usage": "macbuild upload [--listen <host:port>] [--advertise <host>] [--ttl <seconds>] [--max-bytes <bytes>]",
+            "in": {
+              "options": {
+                "listen": {
+                  "flag": "--listen",
+                  "type": "string",
+                  "description": "HTTP の listen（host:port。IPv6 は [host]:port）。port=0 は空き port。既定は 127.0.0.1:0 で、別の機械からは直接届かない。リモートから送る場合は送信元から到達できるアドレスを確認して指定する。0.0.0.0 または :: では advertise も必須"
+                },
+                "advertise": {
+                  "flag": "--advertise",
+                  "type": "string",
+                  "description": "URL に出す host。wildcard の listen では必須"
+                },
+                "ttl": {
+                  "flag": "--ttl",
+                  "type": "string",
+                  "description": "受け口と保存物の寿命（秒）。既定は 3600"
+                },
+                "maxBytes": {
+                  "flag": "--max-bytes",
+                  "type": "string",
+                  "description": "受信と展開後の大きさの上限（byte）。既定は 4 GiB"
+                }
+              },
+              "positionals": []
+            },
+            "out": {
+              "stdout": {
+                "format": "json",
+                "description": "{ ok, uploadKey?, uploadUrl, received?, error? }。uploadUrl の token は伏せる。開始時だけ stderr に POST URL と uploadKey を出す。受信後も TTL まで待ち、終了時に保存物を削除する。"
+              },
+              "stderr": "開始時だけ token を含む POST URL とローカル参照用 uploadKey。失敗は固定の識別子（token は出さない）",
+              "exitCodes": {
+                "0": "zip を受信・検査し、TTL が終わった",
+                "1": "受信・起動の失敗、未受信の時間切れ、signal による中断",
+                "2": "使い方の誤り、受信した zip の形・内容が不正",
+                "4": "mac（darwin）でない"
+              }
+            }
+          }
+        },
+        {
+          "name": "release",
+          "description": "app の zip を確保し、中の code を深い順に host の identity（無ければ ad-hoc）で署名・検証して GitHub release を実際に作る。upload 経由では、POST の受信・検査成功を確認してから、TTL 内に同じ host・実行ユーザーで呼ぶ。MCP 呼び出し例: {\"action\":\"execute\",\"name\":\"macbuild release\",\"args\":{\"source\":\"<upload-keyの短いキー>\",\"repo\":\"<owner/name>\",\"tag\":\"<確認済みのtag>\"},\"run_in_background\":true}。source は args 内の必須 positional。upload URL や URL の token ではなく短いキーを渡し、受信済み zip をローカルで参照する。upload URL から GET し直さない。不明・未受信・期限切れのキーは待たずに失敗する。既に持つ http/https の成果物 zip URL を source に渡す用途もある。identity と GitHub 認証は host の設定と gh を使い、秘密値を要求・表示しない。macbuild sign は外側だけを署名する別用途であり、この葉の代用にしない。起動応答の id を同じ接続先の superbash-command の action=read_background・job_id に渡し、next_offset で出力を読み進める。起動成功だけで署名・公開成功としない。終了と未読出力の読み切りを確認し、exit_code と終了時 JSON の ok・verified・release を確認する。release URL は gh が返した値だけを使い、組み立てない。公開前に repo・tag と既存 release を確認し、不明なら質問する。既存 release は上書きしない。公開の失敗や応答の途絶後に再試行する前は既存 release・asset の状態を確認する。gh の失敗でも署名済み zip は asset の path に残す。公証・staple はしないため、公証済み配布物として扱わない。",
+          "spec": {
+            "usage": "macbuild release --repo <owner/name> --tag <tag> [--title <title>] [--notes-file <file>] [--target <ref>] [--draft] [--prerelease] [--entitlements <plist>] [--no-timestamp] [--max-bytes <bytes>] <source>",
+            "in": {
+              "options": {
+                "repo": {
+                  "flag": "--repo",
+                  "type": "string",
+                  "description": "GitHub の owner/name（必須）"
+                },
+                "tag": {
+                  "flag": "--tag",
+                  "type": "string",
+                  "description": "release の tag（必須。- で始めない）"
+                },
+                "title": {
+                  "flag": "--title",
+                  "type": "string",
+                  "description": "release の題。省略時は tag"
+                },
+                "notesFile": {
+                  "flag": "--notes-file",
+                  "type": "string",
+                  "description": "release の本文の file の path。省略時は空"
+                },
+                "target": {
+                  "flag": "--target",
+                  "type": "string",
+                  "description": "tag が無い時にその tag を作る branch か commit。省略時は repo の既定"
+                },
+                "draft": {
+                  "flag": "--draft",
+                  "type": "boolean",
+                  "description": "下書きの release にする"
+                },
+                "prerelease": {
+                  "flag": "--prerelease",
+                  "type": "boolean",
+                  "description": "prerelease にする"
+                },
+                "entitlements": {
+                  "flag": "--entitlements",
+                  "type": "string",
+                  "description": "外側の app に付ける entitlements の plist の path。中の code には付けない"
+                },
+                "noTimestamp": {
+                  "flag": "--no-timestamp",
+                  "type": "boolean",
+                  "description": "identity の署名に timestamp を付けない（offline で署名する時）。ad-hoc では元から付けない"
+                },
+                "maxBytes": {
+                  "flag": "--max-bytes",
+                  "type": "string",
+                  "description": "取得と展開後の大きさの上限（byte）。既定は 4 GiB"
+                }
+              },
+              "positionals": [
+                {
+                  "name": "source",
+                  "type": "string",
+                  "description": "upload のキー、または既に持つ http/https の成果物 zip の URL。ローカル path・URL の userinfo・query・fragment は使えない"
+                }
+              ]
+            },
+            "out": {
+              "stdout": {
+                "format": "json",
+                "description": "{ ok, signing: adhoc|identity|null, verified, signature, asset, release, error? }。asset は署名済み zip の path（公開失敗でも残す）。release は gh が返した URL だけ（無ければ null）。秘密は伏せる。"
+              },
+              "stderr": "設定の警告と失敗の message（秘密は伏せる）",
+              "exitCodes": {
+                "0": "app の署名・検証と GitHub release の作成が通った",
+                "1": "取得・署名・検証・release の作成が失敗（認証・権限・重複など）",
+                "2": "使い方の誤り、source・repo・tag・file・zip が不正",
+                "4": "mac（darwin）でない、host の設定の誤り、codesign・gh が PATH に無い"
+              }
+            }
+          }
         }
       ]
     },
@@ -154,7 +287,7 @@
       "description": "npm の package を publish する（実際に公開される）。host の npm の設定（npm login）を使う。",
       "category": "publish",
       "tool": "publish",
-      "version": "0.6.3",
+      "version": "0.7.0",
       "spec": {
         "subcommand": "npm"
       },
@@ -217,7 +350,7 @@
       "description": "GitHub の repo と release を作る（実際に作られる）。host の gh の認証を使う。",
       "category": "publish",
       "tool": "publish",
-      "version": "0.6.3",
+      "version": "0.7.0",
       "spec": {
         "subcommand": "github"
       },
@@ -348,7 +481,7 @@
       "description": "Gitea の repo と release を作る（実際に作られる）。Gitea の URL は呼ぶ時の --url で受け、token は git credential fill で引く。",
       "category": "publish",
       "tool": "publish",
-      "version": "0.6.3",
+      "version": "0.7.0",
       "spec": {
         "subcommand": "gitea"
       },

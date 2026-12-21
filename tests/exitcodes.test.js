@@ -22,6 +22,8 @@ const TOOLS_OF = {
   'macbuild info': [],
   'macbuild tauri': ['codesign', 'cargo'],
   'macbuild sign': ['codesign'],
+  'macbuild upload': [],
+  'macbuild release': ['codesign', 'gh'],
 };
 
 // 説明の文に出る道具の名前の語彙（これが文に出たら、その葉が使う道具でなければならない）。
