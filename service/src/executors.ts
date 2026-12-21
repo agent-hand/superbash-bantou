@@ -234,6 +234,23 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
       fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
       const { format, name, volumeName } = outputOf(ctx);
       const out = path.join(outDir, name);
+      // publish は、同じ入力の verify が合格した成果物をそのまま配る（梱包し直すと別の byte 列になる）。
+      // 台帳の名前・大きさ・hash と合う物が残っている時だけ使い、無ければ下で梱包する。
+      const ev = ctx.evidence && ctx.evidence.id !== ctx.job.id && Array.isArray(ctx.evidence.artifacts) ? ctx.evidence.artifacts[0] : null;
+      if (ev && ev.name === name) {
+        const src = path.join(config.dataDir, 'work', ctx.evidence.id, 'out', name);
+        let size = -1;
+        try {
+          size = fs.statSync(src).size;
+        } catch {
+          // 残っていなければ梱包する
+        }
+        if (size === ev.bytes && (await sha256File(src)) === ev.sha256) {
+          fs.copyFileSync(src, out);
+          fs.chmodSync(out, 0o400);
+          return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: ev.sha256, bytes: ev.bytes }] };
+        }
+      }
       if (format === 'dmg') {
         packDmg(ctx, state, out, volumeName);
         fs.chmodSync(out, 0o400);
