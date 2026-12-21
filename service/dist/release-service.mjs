@@ -1476,6 +1476,20 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       fs11.mkdirSync(outDir, { recursive: true, mode: 448 });
       const { format, name, volumeName } = outputOf(ctx);
       const out = path6.join(outDir, name);
+      const ev = ctx.evidence && ctx.evidence.id !== ctx.job.id && Array.isArray(ctx.evidence.artifacts) ? ctx.evidence.artifacts[0] : null;
+      if (ev && ev.name === name) {
+        const src = path6.join(config.dataDir, "work", ctx.evidence.id, "out", name);
+        let size = -1;
+        try {
+          size = fs11.statSync(src).size;
+        } catch {
+        }
+        if (size === ev.bytes && await sha256File3(src) === ev.sha256) {
+          fs11.copyFileSync(src, out);
+          fs11.chmodSync(out, 256);
+          return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: ev.sha256, bytes: ev.bytes }] };
+        }
+      }
       if (format === "dmg") {
         packDmg(ctx, state, out, volumeName);
         fs11.chmodSync(out, 256);
