@@ -34,11 +34,13 @@ function isDir(p) {
  * 署名の argv（codesign の後ろ）。ad-hoc は `-`。
  * identity の時は timestamp を付ける（noTimestamp なら `--timestamp=none`。offline の署名用）。
  * hardened runtime などの flag は元の署名から引き継ぐ（無条件には付けない）。
+ * runtime: true の時だけ、hardened runtime を明示して付ける（未署名の入力に付ける経路）。
  */
-function signArgs(target, { identity, entitlements, noTimestamp, preserve = true } = {}) {
+function signArgs(target, { identity, entitlements, noTimestamp, runtime, preserve = true } = {}) {
   const id = identity || '-';
   const args = ['--force', '--sign', id];
   if (preserve) args.push(PRESERVE);
+  if (runtime === true) args.push('--options', 'runtime');
   if (id !== '-') args.push(noTimestamp ? '--timestamp=none' : '--timestamp');
   if (entitlements) args.push('--entitlements', entitlements);
   args.push(target);

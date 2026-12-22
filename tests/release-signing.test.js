@@ -223,3 +223,45 @@ test('梱包: 登録値の検査（既定は zip・dmg は app だけ・名前�
   assert.throws(() => cfg({ output: { format: 'dmg', name: '../a.dmg' } }), /output\.name/);
   assert.throws(() => cfg({ output: { format: 'dmg', volumeName: 'a/b' } }), /output\.volumeName/);
 });
+
+test('梱包: tar.gz の登録なら、署名した CLI の中身を頂に置いた tar.gz にし、登録どおり hardened runtime が付く', MAC, async () => {
+  await withSvc(async (svc, { dir, config }) => {
+    const st = await verifyJob(svc, await synthetic(dir, 'cli-archive'), 'cli-archive');
+    assert.equal(st.state, 'succeeded', JSON.stringify(st));
+    assert.deepEqual(st.signing, { method: 'adhoc', verified: true });
+    assert.deepEqual(st.artifacts.map((a) => a.name), ['demo-1.0.0-test.tar.gz']);
+    const out = path.join(config.dataDir, 'work', st.job_id, 'out', st.artifacts[0].name);
+    const bytes = fs.readFileSync(out);
+    assert.deepEqual([sha(bytes), bytes.length], [st.artifacts[0].sha256, st.artifacts[0].bytes]);
+    const list = spawnSync('tar', ['-tzf', out], { encoding: 'utf8' });
+    assert.deepEqual(list.stdout.trim().split('\n').sort(), ['README.txt', 'bin/', 'bin/demo']);
+    const long = spawnSync('tar', ['-tzvf', out], { encoding: 'utf8' });
+    assert.equal(long.stdout.includes(require('node:os').userInfo().username), false, '所有者の名前を入れない');
+    const dest = path.join(dir, 'fetched');
+    fs.mkdirSync(dest);
+    assert.equal(spawnSync('tar', ['-xzf', out, '-C', dest]).status, 0);
+    const target = path.join(dest, 'bin', 'demo');
+    assert.equal(cs(['--verify', '--strict', target]).status, 0);
+    const d = cs(['-dv', '--verbose=2', target]).stderr;
+    assert.match(d, /^Signature=adhoc$/m);
+    assert.match(d, /^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)/m);
+    const run = spawnSync(target, ['ok'], { encoding: 'utf8' });
+    if (RUNNABLE) assert.equal(run.stdout, 'ok\n', `status=${run.status} signal=${run.signal}`);
+  }, { runtime: true }, { kinds: ['cli-archive'], output: { format: 'tar.gz', name: 'demo-{version}-test.tar.gz' } });
+});
+
+test('署名: runtime を false で登録した製品に runtime 付きの結果は出ない（未署名の入力は flag なしのまま通る）', MAC, async () => {
+  await withSvc(async (svc, { dir }) => {
+    const st = await verifyJob(svc, await synthetic(dir, 'cli-archive'), 'cli-archive');
+    assert.equal(st.state, 'succeeded', JSON.stringify(st));
+  }, { runtime: false });
+});
+
+test('梱包: 登録値の検査（tar.gz は CLI だけ・signing.runtime は真偽値）', () => {
+  const base = (over, signing = {}) => normalizeConfig({ dataDir: '/tmp/x', sockets: [{ path: '/tmp/x/a.sock', principal: 'alice' }], projects: { demo: { kinds: ['cli-archive'], maxBytes: 1024, signing: { method: 'adhoc', ...signing }, grants: { alice: ALL }, ...over } } });
+  assert.deepEqual(base({ output: { format: 'tar.gz', name: 'a-{version}.tar.gz' } }).projects.demo.output, { format: 'tar.gz', name: 'a-{version}.tar.gz', volumeName: null });
+  assert.throws(() => base({ kinds: ['app-archive'], output: { format: 'tar.gz' } }), /output\.format/);
+  assert.throws(() => base({ output: { format: 'tar.gz', name: 'a.zip' } }), /output\.name/);
+  assert.throws(() => base({}, { runtime: 'yes' }), /signing\.runtime/);
+  assert.equal(base({}, { runtime: true }).projects.demo.signing.runtime, true);
+});

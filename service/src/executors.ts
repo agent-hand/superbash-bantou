@@ -117,7 +117,7 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
     const targets = layout === 'app' ? [...files, archive.root] : files;
     for (const rel of targets) {
       if (ctx.signal.aborted) throw new StageError('interrupted', '中断', { resumable: true });
-      const s = tool.sign(path.join(tree, rel), { identity: plan.identity ?? '-', noTimestamp: plan.method !== 'developer-id', env });
+      const s = tool.sign(path.join(tree, rel), { identity: plan.identity ?? '-', noTimestamp: plan.method !== 'developer-id', runtime: ctx.project.signing.runtime === true, env });
       if (!s.ok) {
         const msg = plan.redact(s.message ?? '');
         if (plan.method !== 'adhoc' && KEY_MISSING_RE.test(msg)) throw new StageError('signing-key-unavailable', `登録された方式（${plan.method}）の鍵が使えない: ${msg}`, { step: 'codesign', resumable: true });
@@ -165,7 +165,7 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
   /** 配る物の形と名前（製品の登録で決まる。既定は zip）。 */
   function outputOf(ctx) {
     const o = ctx.project.output ?? {};
-    const format = o.format === 'dmg' ? 'dmg' : 'zip';
+    const format = o.format === 'dmg' || o.format === 'tar.gz' ? o.format : 'zip';
     const name = (typeof o.name === 'string' ? o.name : `${ctx.projectId}-{version}-signed.${format}`).replaceAll('{version}', ctx.job.version);
     if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/.test(name) || name.includes('..')) throw new StageError('signature-mismatch', '配る物の名前が不正', { step: 'output-name', resumable: false });
     return { format, name, volumeName: typeof o.volumeName === 'string' ? o.volumeName : null };
@@ -205,6 +205,29 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
       if (detached) fs.rmSync(mnt, { recursive: true, force: true });
     }
     if (!detached) throw fail('dmg-detach', null);
+  }
+
+  /** 署名した CLI の root の中身を頂に置いた tar.gz にし、展開し直して署名をもう一度確かめる（所有者の名前は入れない）。 */
+  function packTarGz(ctx, state, out) {
+    const w = workOf(ctx);
+    const fail = (step, r, resumable = true) => new StageError('signature-mismatch', `tar.gz の梱包が失敗（${step}）: ${String((r && (r.stderr || r.message)) || '').trim().slice(-300)}`, { step, resumable });
+    if (state.layout !== 'dir') throw fail('tar-layout', null, false);
+    const root = path.join(w, 'tree', state.root);
+    const names = fs.readdirSync(root).sort();
+    if (names.length === 0 || names.some((n) => n.startsWith('-'))) throw fail('tar-layout', null, false);
+    const tenv = { ...env, COPYFILE_DISABLE: '1' };
+    let r = runSync('tar', ['-czf', out, '--uid', '0', '--gid', '0', '--numeric-owner', '-C', root, ...names], { env: tenv, timeout: 900_000 });
+    if (!r.ok) throw fail('tar-create', r);
+    const check = path.join(w, 'check');
+    fs.rmSync(check, { recursive: true, force: true });
+    fs.mkdirSync(path.join(check, state.root), { recursive: true, mode: 0o700 });
+    try {
+      r = runSync('tar', ['-xzf', out, '-C', path.join(check, state.root)], { env: tenv, timeout: 900_000 });
+      if (!r.ok) throw fail('tar-extract', r);
+      checkTree(ctx, check, state);
+    } finally {
+      fs.rmSync(check, { recursive: true, force: true });
+    }
   }
 
   return {
@@ -253,6 +276,11 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
       }
       if (format === 'dmg') {
         packDmg(ctx, state, out, volumeName);
+        fs.chmodSync(out, 0o400);
+        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File(out), bytes: fs.statSync(out).size }] };
+      }
+      if (format === 'tar.gz') {
+        packTarGz(ctx, state, out);
         fs.chmodSync(out, 0o400);
         return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File(out), bytes: fs.statSync(out).size }] };
       }
