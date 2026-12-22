@@ -1487,6 +1487,8 @@ function listZip(file, maxBytes, layout = "app") {
     let at = centralAt;
     let expanded = 0;
     let root = null;
+    const roots = [];
+    const isAppName = (t) => t.endsWith(".app") && t !== ".app";
     for (let i = 0; i < count; i++) {
       const h = readAt(fd, 46, at, size);
       if (h.readUInt32LE(0) !== 33639248) throw invalid("central header");
@@ -1513,7 +1515,8 @@ function listZip(file, maxBytes, layout = "app") {
       if (names.has(canonical)) throw invalid("\u540D\u524D\u304C\u91CD\u8907\u3057\u3066\u3044\u308B");
       names.set(canonical, entry.dir);
       const top = entry.parts[0];
-      if (layout === "app" && (!top.endsWith(".app") || top === ".app") || root !== null && root !== top || entry.parts.length === 1 && !entry.dir) throw invalid(layout === "app" ? "\u9802\u306F 1 \u3064\u306E Name.app/" : "\u9802\u306F 1 \u3064\u306E dir");
+      if (layout === "apps" ? !isAppName(top) || entry.parts.length === 1 && !entry.dir : layout === "app" && !isAppName(top) || root !== null && root !== top || entry.parts.length === 1 && !entry.dir) throw invalid(layout === "app" ? "\u9802\u306F 1 \u3064\u306E Name.app/" : layout === "apps" ? "\u9802\u306F Name.app/ \u3060\u3051" : "\u9802\u306F 1 \u3064\u306E dir");
+      if (!roots.includes(top)) roots.push(top);
       root = top;
       expanded += length;
       if (expanded > maxBytes) throw invalid("\u5C55\u958B\u5F8C\u306E\u5927\u304D\u3055\u306E\u4E0A\u9650\u3092\u8D85\u3048\u305F");
@@ -1539,7 +1542,7 @@ function listZip(file, maxBytes, layout = "app") {
     for (let i = 1; i < ranges.length; i++) {
       if (ranges[i].localAt < ranges[i - 1].dataAt + ranges[i - 1].compressed) throw invalid("payload \u306E\u7BC4\u56F2\u304C\u91CD\u306A\u308B");
     }
-    return { root, entries };
+    return { root: roots[0] ?? root, roots, entries };
   } finally {
     fs9.closeSync(fd);
   }
@@ -1584,7 +1587,7 @@ async function packApp(app, output) {
     items.push({ p, name: name + (st.isDirectory() ? "/" : ""), dir: st.isDirectory(), mode: st.mode });
     if (st.isDirectory()) for (const namePart of fs9.readdirSync(p).sort()) walk(path8.join(p, namePart), name + "/" + namePart);
   };
-  walk(app, path8.basename(app));
+  for (const a of Array.isArray(app) ? app : [app]) walk(a, path8.basename(a));
   if (items.length >= 65535) throw invalid("\u518D zip \u306B zip64 \u304C\u5FC5\u8981");
   const fd = fs9.openSync(output, "wx", 384);
   let offset = 0;
