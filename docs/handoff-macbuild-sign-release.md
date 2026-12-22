@@ -287,3 +287,36 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 3. 7391 経由で未登録製品を署名し、結果を #10 へ書く。戻す時は `rollback`。
 4. mac200 に残っている物: `~/r10-sock-stage`、`~/r10-entry-stage`、`~/r10-etest-stage`、写し（案の適用前の状態で稼働中。片付けは `zsh ~/r10-etest-stage/r10-etest.sh down`）、`/tmp/r10sk`。
 - branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
+
+## 2026-12-23 08:13 追記: 署名専用 socket 方式の完成と実測（最新。上の 07:49 の再開手順より優先）
+
+### 実施内容
+- service に `readAs` を追加（commit e49c847）。主体 `r10-sign` から `r4-remote` の過去 job の status・download を読める。
+- `ops/r10/r10-sock.sh` の apply に `R10S_ALLOW_EST=1` を追加（commit 41ae3e7）。既定は確立済みの接続があると止まる。
+- 候補: commit 41ae3e72cc9fb08ef1d9142a8b8c25a43c5333d9、tgz sha256 f1179777834a55abe5cb91e4aa7184853d3fe1d3230cbbf4a691afbac9f1464b（mac200 の `~/r10-sock-stage` に配置済み）。
+- #10 へ報告: https://github.com/agent-hand/superbash/issues/10#issuecomment-7971381636（本文の控えは `.scratch/r20/issue10-comment-sock2.md`）。
+
+### 確認できた事実（写し r10et、入口 17397）
+- apply 11〜12 秒、手動 rollback 10〜11 秒、自動 rollback は注入 A（起動時 throw）52 秒・注入 B（設定の書き換え失敗）12 秒で適用前へ戻った。
+- claude 2.1.353 の同じ session が rollback・apply（R10S_ALLOW_EST=1）をまたいで次の呼び出しで張り直した。クライアントの設定変更なし。
+- apply 後に入口経由で主体 r4-remote の job_HPR62FBS0DEA を読めた。
+- 新候補で未登録製品 r10-hello-sk 0.0.5 を入口経由で署名（succeeded、Authority=bantou code signing）。remote.sock へ直接の 0.0.6 は project-unknown。
+- npm test: tests 179・pass 178・fail 0・skipped 1。
+- 本番は不変（service pid 99863、入口 pid 56321、config sha 先頭 6566809e6dc46d23）。2026-12-23 08:13 の読み取り: 7391 の確立済み接続 0、7391 を引数に持つ claude 9 process、台帳 r4-remote|failed|18 r4-remote|succeeded|39。
+- 手元の log: `.scratch/r20/mac200-sock-inj1.log`・`mac200-sock-readas1.log`・`mac200-sock-sign5.log`・`claude-sock.log`・`claude-sock2.log`・`npm-test4.log`。
+
+### 未実施・未検証
+- 本番 7391 での apply・rollback・実署名（sam の指示待ち）。
+- claude 2.1.353 以外の版の session の再接続、呼び出しの実行中に切替が重なった場合。
+- 写しの再接続は ssh の転送越しで、本番の経路そのものではない。
+- rollback が残す `pkg/package.pre-r10s.restored-*` の片付けは未実装。
+
+### 阻害要因
+- 本番適用は sam の指示待ち。
+
+### 再開の手順
+1. #10 と sam の回答を確かめる。
+2. 可なら mac200 で `zsh ~/r10-sock-stage/r10-sock.sh status` → `apply f1179777834a55abe5cb91e4aa7184853d3fe1d3230cbbf4a691afbac9f1464b`。確立済みの接続で止まり、切ってよいと指示がある時だけ `R10S_ALLOW_EST=1` を付ける。
+3. 7391 経由で未登録製品を署名し、過去 job の status を読み、結果を #10 へ書く。戻す時は `rollback`。
+4. mac200 に残っている物: `~/r10-sock-stage`、`~/r10-entry-stage`、`~/r10-etest-stage`、写し（今は案の適用済みの状態で稼働中。片付けは `zsh ~/r10-etest-stage/r10-etest.sh down`）、`/tmp/r10sk`。
+- branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
