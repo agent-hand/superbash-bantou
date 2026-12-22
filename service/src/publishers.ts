@@ -34,12 +34,26 @@ export function planOf(ctx, code = 'publish-failed') {
   const stable = d.channel === 'stable';
   const r = d.release;
   const c = d.cask;
-  if (!isObj(r) || !str(r.repo, RE.repo)) throw fail('release.repo');
-  const tag = String(r.tag ?? 'v{version}').replaceAll('{version}', ctx.job.version);
-  if (!str(tag, RE.tag)) throw fail('release.tag');
-  if (r.target !== undefined && !str(r.target, RE.ref)) throw fail('release.target');
-  const prerelease = r.prerelease === undefined ? !stable : r.prerelease === true;
-  if (!stable && !prerelease) throw fail('検証の配布は prerelease だけ');
+  // 配布物の置き場は、release の asset（release）か、repository の branch の file（files）の片方だけ。
+  const f = d.files;
+  if (f !== undefined && r !== undefined) throw fail('release と files は片方だけ');
+  let release = null;
+  let files = null;
+  if (f !== undefined) {
+    if (!isObj(f) || !str(f.repo, RE.repo)) throw fail('files.repo');
+    if (!str(f.branch, RE.ref)) throw fail('files.branch');
+    if (!str(f.dir, RE.file)) throw fail('files.dir');
+    if (!stable && STABLE_BRANCHES.includes(f.branch)) throw fail('検証の配布は安定版の branch へ書かない');
+    files = { repo: f.repo, branch: f.branch, dir: f.dir };
+  } else {
+    if (!isObj(r) || !str(r.repo, RE.repo)) throw fail('release.repo');
+    const tag = String(r.tag ?? 'v{version}').replaceAll('{version}', ctx.job.version);
+    if (!str(tag, RE.tag)) throw fail('release.tag');
+    if (r.target !== undefined && !str(r.target, RE.ref)) throw fail('release.target');
+    const prerelease = r.prerelease === undefined ? !stable : r.prerelease === true;
+    if (!stable && !prerelease) throw fail('検証の配布は prerelease だけ');
+    release = { repo: r.repo, tag, prerelease, target: r.target ?? null };
+  }
   if (!isObj(c) || !str(c.repo, RE.repo)) throw fail('cask.repo');
   if (!str(c.branch, RE.ref)) throw fail('cask.branch');
   if (!str(c.path, RE.file)) throw fail('cask.path');
@@ -47,7 +61,8 @@ export function planOf(ctx, code = 'publish-failed') {
   if (!stable && STABLE_BRANCHES.includes(c.branch)) throw fail('検証の配布は安定版の branch へ書かない');
   return {
     channel: typeof d.channel === 'string' ? d.channel : 'verification',
-    release: { repo: r.repo, tag, prerelease, target: r.target ?? null },
+    release,
+    files,
     cask: { repo: c.repo, branch: c.branch, path: c.path, template: c.template },
   };
 }
@@ -82,11 +97,31 @@ export function createPublishers({ backend, locate }) {
     return { ...a, file };
   }
 
+  /** 配布物を、配布先の repository の branch に file として置く。同じ場所に物があれば照合だけで、上書きしない。 */
+  async function placeFile(ctx, plan, art) {
+    const { repo, branch, dir } = plan.files;
+    const file = `${dir}/${art.name}`;
+    const o = { signal: ctx.signal };
+    let got = await call('publish-failed', 'file-read', () => backend.fetchFileSha256(repo, branch, file, o));
+    if (got === null) {
+      if (ctx.job.distribution?.reconciled?.assets === 'match') throw new StageError('publish-failed', '台帳では配置済みの物が配布先に無い', { step: 'reconcile', resumable: false });
+      await call('publish-failed', 'file-put', () => backend.putBinaryFile(repo, branch, file, art.file, { message: `${ctx.projectId} ${ctx.job.version}（${plan.channel}）: ${art.name}` }, o));
+      got = await call('publish-failed', 'file-verify', () => backend.fetchFileSha256(repo, branch, file, o));
+      if (got === null) throw new StageError('publish-failed', '置いた物が配布先に無い', { step: 'file-verify', resumable: true });
+      if (got !== art.sha256) throw new StageError('publish-failed', '置いた物の hash が成果物と違う', { step: 'file-verify', resumable: false });
+    } else if (got !== art.sha256) {
+      throw new StageError('distribution-conflict', '同じ場所に内容の違う物が既にある（上書きしない）', { step: 'file-conflict', resumable: false });
+    }
+    const ref = `ref_${crypto.createHash('sha256').update(`${repo}@${branch}/${file}`).digest('hex').slice(0, 12)}`;
+    return { distribution: { channel: plan.channel, reconciled: { assets: 'match' }, urls: [], ref } };
+  }
+
   return {
     /** release を照合して無ければ作り、asset を照合して無ければ置く。置いた後に hash を読み戻す。 */
     async publishing(ctx) {
       const plan = planOf(ctx, 'publish-failed');
       const art = await artifactOf(ctx);
+      if (plan.files) return placeFile(ctx, plan, art);
       const { repo, tag, prerelease, target } = plan.release;
       const o = { signal: ctx.signal };
       let rel = await call('publish-failed', 'release-read', () => backend.getRelease(repo, tag, o));
@@ -134,7 +169,7 @@ export function createPublishers({ backend, locate }) {
       }
       ctx.save({ distribution: { reconciled: { cask: 'match' } } });
       // 公開物を配布先から取り直し、検証済みの成果物と同じ hash かを確かめる（API の digest には頼らない）。
-      const got = await call('fetch-verify-failed', 'fetch', () => backend.fetchSha256(plan.release.repo, plan.release.tag, art.name, o));
+      const got = await call('fetch-verify-failed', 'fetch', () => (plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${art.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, art.name, o)));
       if (got !== art.sha256) throw new StageError('fetch-verify-failed', '公開物を取り直した hash が成果物と違う', { step: 'fetch-verify', resumable: false });
       return { distribution: { reconciled: { cask: 'match', fetch: 'match' } } };
     },

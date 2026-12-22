@@ -705,6 +705,13 @@ function createGhBackend({ env = process.env } = {}) {
       if (child.stdin) child.stdin.end(input ?? "");
     });
   }
+  function ghBytes(args, { signal, timeout = 18e5 } = {}) {
+    if (!bin) return Promise.reject(new BackendError("gh \u304C\u7121\u3044", true));
+    return new Promise((resolve) => {
+      const child = execFile(bin, args, { env: childEnv, signal, timeout, maxBuffer: 512 * 1024 * 1024, encoding: "buffer" }, (error, stdout, stderr) => resolve({ ok: !error, stdout: stdout ?? Buffer.alloc(0), stderr: String(stderr ?? "") }));
+      if (child.stdin) child.stdin.end();
+    });
+  }
   const notFound = (r) => /HTTP 404/.test(r.stderr);
   function fail(r, what) {
     const credential = /HTTP 40[13]|gh auth login|authentication|credentials/i.test(r.stderr);
@@ -749,6 +756,21 @@ function createGhBackend({ env = process.env } = {}) {
         fs7.rmSync(dir, { recursive: true, force: true });
       }
     },
+    /** branch に置いた配布物を取り直して sha256 を計算する。無ければ null。 */
+    async fetchFileSha256(repo, branch, file, o = {}) {
+      const r = await ghBytes(["api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${file}?ref=${encodeURIComponent(branch)}`], o);
+      if (!r.ok) {
+        if (notFound(r)) return null;
+        throw fail(r, "\u914D\u5E03\u7269\u306E\u53D6\u308A\u76F4\u3057");
+      }
+      return crypto5.createHash("sha256").update(r.stdout).digest("hex");
+    },
+    /** 配布物を branch に新しい file として置く（既にある file の置き換えはしない: sha を付けない）。 */
+    async putBinaryFile(repo, branch, file, localFile, { message }, o = {}) {
+      const body = { message, branch, content: fs7.readFileSync(localFile).toString("base64") };
+      const r = await gh(["api", "-X", "PUT", `repos/${repo}/contents/${file}`, "--input", "-"], { ...o, timeout: 18e5, input: JSON.stringify(body) });
+      if (!r.ok) throw fail(r, "\u914D\u5E03\u7269\u306E\u914D\u7F6E");
+    },
     async getFile(repo, branch, file, o = {}) {
       const r = await gh(["api", `repos/${repo}/contents/${file}?ref=${encodeURIComponent(branch)}`], o);
       if (!r.ok) {
@@ -791,12 +813,25 @@ function planOf(ctx, code = "publish-failed") {
   const stable = d.channel === "stable";
   const r = d.release;
   const c = d.cask;
-  if (!isObj3(r) || !str2(r.repo, RE2.repo)) throw fail("release.repo");
-  const tag = String(r.tag ?? "v{version}").replaceAll("{version}", ctx.job.version);
-  if (!str2(tag, RE2.tag)) throw fail("release.tag");
-  if (r.target !== void 0 && !str2(r.target, RE2.ref)) throw fail("release.target");
-  const prerelease = r.prerelease === void 0 ? !stable : r.prerelease === true;
-  if (!stable && !prerelease) throw fail("\u691C\u8A3C\u306E\u914D\u5E03\u306F prerelease \u3060\u3051");
+  const f = d.files;
+  if (f !== void 0 && r !== void 0) throw fail("release \u3068 files \u306F\u7247\u65B9\u3060\u3051");
+  let release = null;
+  let files = null;
+  if (f !== void 0) {
+    if (!isObj3(f) || !str2(f.repo, RE2.repo)) throw fail("files.repo");
+    if (!str2(f.branch, RE2.ref)) throw fail("files.branch");
+    if (!str2(f.dir, RE2.file)) throw fail("files.dir");
+    if (!stable && STABLE_BRANCHES.includes(f.branch)) throw fail("\u691C\u8A3C\u306E\u914D\u5E03\u306F\u5B89\u5B9A\u7248\u306E branch \u3078\u66F8\u304B\u306A\u3044");
+    files = { repo: f.repo, branch: f.branch, dir: f.dir };
+  } else {
+    if (!isObj3(r) || !str2(r.repo, RE2.repo)) throw fail("release.repo");
+    const tag = String(r.tag ?? "v{version}").replaceAll("{version}", ctx.job.version);
+    if (!str2(tag, RE2.tag)) throw fail("release.tag");
+    if (r.target !== void 0 && !str2(r.target, RE2.ref)) throw fail("release.target");
+    const prerelease = r.prerelease === void 0 ? !stable : r.prerelease === true;
+    if (!stable && !prerelease) throw fail("\u691C\u8A3C\u306E\u914D\u5E03\u306F prerelease \u3060\u3051");
+    release = { repo: r.repo, tag, prerelease, target: r.target ?? null };
+  }
   if (!isObj3(c) || !str2(c.repo, RE2.repo)) throw fail("cask.repo");
   if (!str2(c.branch, RE2.ref)) throw fail("cask.branch");
   if (!str2(c.path, RE2.file)) throw fail("cask.path");
@@ -804,7 +839,8 @@ function planOf(ctx, code = "publish-failed") {
   if (!stable && STABLE_BRANCHES.includes(c.branch)) throw fail("\u691C\u8A3C\u306E\u914D\u5E03\u306F\u5B89\u5B9A\u7248\u306E branch \u3078\u66F8\u304B\u306A\u3044");
   return {
     channel: typeof d.channel === "string" ? d.channel : "verification",
-    release: { repo: r.repo, tag, prerelease, target: r.target ?? null },
+    release,
+    files,
     cask: { repo: c.repo, branch: c.branch, path: c.path, template: c.template }
   };
 }
@@ -832,11 +868,29 @@ function createPublishers({ backend, locate }) {
     if (size !== a.bytes || await sha256File2(file) !== a.sha256) throw new StageError("publish-failed", "\u691C\u8A3C\u6E08\u307F\u306E\u6210\u679C\u7269\u304C\u53F0\u5E33\u3068\u9055\u3046", { step: "artifact", resumable: false });
     return { ...a, file };
   }
+  async function placeFile(ctx, plan, art) {
+    const { repo, branch, dir } = plan.files;
+    const file = `${dir}/${art.name}`;
+    const o = { signal: ctx.signal };
+    let got = await call("publish-failed", "file-read", () => backend.fetchFileSha256(repo, branch, file, o));
+    if (got === null) {
+      if (ctx.job.distribution?.reconciled?.assets === "match") throw new StageError("publish-failed", "\u53F0\u5E33\u3067\u306F\u914D\u7F6E\u6E08\u307F\u306E\u7269\u304C\u914D\u5E03\u5148\u306B\u7121\u3044", { step: "reconcile", resumable: false });
+      await call("publish-failed", "file-put", () => backend.putBinaryFile(repo, branch, file, art.file, { message: `${ctx.projectId} ${ctx.job.version}\uFF08${plan.channel}\uFF09: ${art.name}` }, o));
+      got = await call("publish-failed", "file-verify", () => backend.fetchFileSha256(repo, branch, file, o));
+      if (got === null) throw new StageError("publish-failed", "\u7F6E\u3044\u305F\u7269\u304C\u914D\u5E03\u5148\u306B\u7121\u3044", { step: "file-verify", resumable: true });
+      if (got !== art.sha256) throw new StageError("publish-failed", "\u7F6E\u3044\u305F\u7269\u306E hash \u304C\u6210\u679C\u7269\u3068\u9055\u3046", { step: "file-verify", resumable: false });
+    } else if (got !== art.sha256) {
+      throw new StageError("distribution-conflict", "\u540C\u3058\u5834\u6240\u306B\u5185\u5BB9\u306E\u9055\u3046\u7269\u304C\u65E2\u306B\u3042\u308B\uFF08\u4E0A\u66F8\u304D\u3057\u306A\u3044\uFF09", { step: "file-conflict", resumable: false });
+    }
+    const ref = `ref_${crypto6.createHash("sha256").update(`${repo}@${branch}/${file}`).digest("hex").slice(0, 12)}`;
+    return { distribution: { channel: plan.channel, reconciled: { assets: "match" }, urls: [], ref } };
+  }
   return {
     /** release を照合して無ければ作り、asset を照合して無ければ置く。置いた後に hash を読み戻す。 */
     async publishing(ctx) {
       const plan = planOf(ctx, "publish-failed");
       const art = await artifactOf(ctx);
+      if (plan.files) return placeFile(ctx, plan, art);
       const { repo, tag, prerelease, target } = plan.release;
       const o = { signal: ctx.signal };
       let rel = await call("publish-failed", "release-read", () => backend.getRelease(repo, tag, o));
@@ -881,7 +935,7 @@ function createPublishers({ backend, locate }) {
         if (!now || now.content !== want) throw new StageError("cask-update-failed", "\u66F8\u3044\u305F Cask \u304C\u8AAD\u307F\u623B\u3057\u3068\u9055\u3046", { step: "cask-verify", resumable: true });
       }
       ctx.save({ distribution: { reconciled: { cask: "match" } } });
-      const got = await call("fetch-verify-failed", "fetch", () => backend.fetchSha256(plan.release.repo, plan.release.tag, art.name, o));
+      const got = await call("fetch-verify-failed", "fetch", () => plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${art.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, art.name, o));
       if (got !== art.sha256) throw new StageError("fetch-verify-failed", "\u516C\u958B\u7269\u3092\u53D6\u308A\u76F4\u3057\u305F hash \u304C\u6210\u679C\u7269\u3068\u9055\u3046", { step: "fetch-verify", resumable: false });
       return { distribution: { reconciled: { cask: "match", fetch: "match" } } };
     }

@@ -36,6 +36,14 @@ export function createGhBackend({ env = process.env } = {}) {
       if (child.stdin) child.stdin.end(input ?? '');
     });
   }
+  // 出力を bytes のまま受ける（配布物の取り直し用）。
+  function ghBytes(args, { signal, timeout = 1_800_000 } = {}) {
+    if (!bin) return Promise.reject(new BackendError('gh が無い', true));
+    return new Promise((resolve) => {
+      const child = execFile(bin, args, { env: childEnv, signal, timeout, maxBuffer: 512 * 1024 * 1024, encoding: 'buffer' }, (error, stdout, stderr) => resolve({ ok: !error, stdout: stdout ?? Buffer.alloc(0), stderr: String(stderr ?? '') }));
+      if (child.stdin) child.stdin.end();
+    });
+  }
   const notFound = (r) => /HTTP 404/.test(r.stderr);
   function fail(r, what) {
     const credential = /HTTP 40[13]|gh auth login|authentication|credentials/i.test(r.stderr);
@@ -84,6 +92,23 @@ export function createGhBackend({ env = process.env } = {}) {
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
+    },
+
+    /** branch に置いた配布物を取り直して sha256 を計算する。無ければ null。 */
+    async fetchFileSha256(repo, branch, file, o = {}) {
+      const r = await ghBytes(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${file}?ref=${encodeURIComponent(branch)}`], o);
+      if (!r.ok) {
+        if (notFound(r)) return null;
+        throw fail(r, '配布物の取り直し');
+      }
+      return crypto.createHash('sha256').update(r.stdout).digest('hex');
+    },
+
+    /** 配布物を branch に新しい file として置く（既にある file の置き換えはしない: sha を付けない）。 */
+    async putBinaryFile(repo, branch, file, localFile, { message }, o = {}) {
+      const body = { message, branch, content: fs.readFileSync(localFile).toString('base64') };
+      const r = await gh(['api', '-X', 'PUT', `repos/${repo}/contents/${file}`, '--input', '-'], { ...o, timeout: 1_800_000, input: JSON.stringify(body) });
+      if (!r.ok) throw fail(r, '配布物の配置');
     },
 
     async getFile(repo, branch, file, o = {}) {
