@@ -235,3 +235,28 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 3. mac200 の中から `remote-sign.mjs --mcp http://127.0.0.1:7391/mcp` で未登録製品を署名し、既存の `claude` の session から呼出しが通る事を確かめ、結果を #10 へ書く。
 4. 戻す時は `zsh ~/r10-entry-stage/r10-entry.sh rollback`。不可の回答なら `rm -rf ~/r10-entry-stage` で片付け、別 socket の案を作る。
 - branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
+
+## 追記（2026-12-23 07:26）: 入口の入れ替え script を写しで検証（本番は未適用・sam の判断待ち）
+
+最新の状態。これより前の節は当時の記録。
+
+### 実施内容と確認できた事実
+- `ops/r10/r10-entry.sh` の対象を環境変数（`R10E_ROOT`・`R10E_STAGE`・`R10E_SVC`・`R10E_ENT`・`R10E_EPORT`・`R10E_UPORT`）で差し替えられるようにした（指定が無ければ本番の値）。`ops/r10/r10-etest.sh`（写しの up・down・status）を追加。commit 867f73b。
+- 写し: mac200 の `/var/db/superbash-release-r10et`、job `io.agent-hand.release-service-r10et`・`io.agent-hand.superbash-release-r10et`、入口 127.0.0.1:17397、受け渡し口 127.0.0.1:8445。
+- 写しで apply（`apply_exit=0`、一覧に `prepare-download` 3 件、`policies.r4-remote` 追加）→ 17397 経由で未登録製品 `r10-hello-et` を署名（`sign_rc=0`、`Authority=bantou code signing`、`codesign --verify --strict` rc=0）→ rollback（`rollback_exit=0`、一覧 0 件、config の sha256 は適用前と一致、その後の呼出しは `project-unknown`）。
+- 本番は不変（pid 99863・56321、tgz 324a8e59…、config 6566809e…、控え `pre-r10e` 0 件）。
+
+### 検証
+- 実施: 上記（log は `.scratch/r20/mac200-etest2.log`〜`mac200-etest4.log`）。
+- 未実施: 本番の入口 7391 での apply・rollback と実署名。自動で戻す経路。入口の起動し直しの後の既存 `claude` session の継続（写しでは未確認）。
+
+### 残作業・阻害要因
+- 阻害: `policies.r4-remote` を無認証の入口 7391 の socket へ足してよいか、sam の回答が未着（#10 の issuecomment-7969409173、agent-messenger で 2 回送信）。本番は変えていない。
+- mac200 に残っている物: `~/r10-entry-stage`（script は環境変数対応の前の版）、`~/r10-etest-stage`、写し（rollback 後の状態で稼働中）、`~/r10-par-stage`。
+
+### 再開の手順
+1. sam（または #10）の回答を確かめる。
+2. 可なら `~/r10-entry-stage` の `r10-entry.sh` を 867f73b の版へ置き換え、`R10E_*` を設定せずに `status` → `apply aa429751b0e88f4ab22f4db6eb99049f5197add10f34db935ebef4d7f1ef9d28`。
+3. 7391 経由で未登録製品を署名し、結果を #10 へ書く。戻す時は `rollback`。
+4. 写しの片付けは mac200 で `zsh ~/r10-etest-stage/r10-etest.sh down`、その後 `rm -rf ~/r10-etest-stage`。
+- branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
