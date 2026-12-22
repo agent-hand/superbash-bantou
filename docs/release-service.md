@@ -66,7 +66,7 @@ Git なしの入力の受け渡し口を 1 つ発行する。
 | `version` | ○ | 製品の版 |
 | `mode` | ○ | `verify`（署名と検証まで。端末の外へ出さない）・`publish`（登録済みの配布先へ出す） |
 | `uploadId` | どちらか 1 つ | 確定済みの受付の ID |
-| `commit` | どちらか 1 つ | 登録済みの Git の完全な commit ID（hex 40 文字）。repo と許す ref は管理設定の側 |
+| `commit` | どちらか 1 つ | 登録済みの Git の完全な commit ID（hex 40 文字）。repo と許す ref は管理設定の側。現状のサービスは repo の登録を持たず、`commit` の入力を全件 `commit-not-allowed` で拒否する。いま使える入力は `uploadId` だけ |
 
 ```json
 {"name": "release submit", "args": {"project": "binone", "version": "1.4.0", "mode": "verify", "uploadId": "upl_01JF3Z8K2M"}}
@@ -181,7 +181,7 @@ MCP から入れられない物:
 | `upload-not-found` | submit | 無い・期限切れ・ほかの主体の `upload_id` |
 | `upload-incomplete` | submit | まだ確定していない |
 | `upload-mismatch` | submit | 製品・版・種類が受付と違う |
-| `commit-not-allowed` | submit | 登録済みの repo・許した ref に無い commit |
+| `commit-not-allowed` | submit | 登録済みの repo・許した ref に無い commit（現状は `commit` の入力の全件） |
 | `version-input-conflict` | submit | 同じ版で入力の hash が違う |
 | `verify-required` | submit | 同じ hash の `verify` の合格が無い |
 | `job-not-found` | status | 無い、またはほかの主体のジョブ |

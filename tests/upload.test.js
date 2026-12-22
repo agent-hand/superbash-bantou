@@ -61,6 +61,9 @@ test('zip: traversal・絶対 path・symlink・複数 app・暗号・zip64・CRC
     [{ name: 'Fake.app/a', flags: 1 }], [{ name: 'Fake.app/a', method: 12 }],
     [{ name: 'Fake.app/a' }, { name: 'Fake.app/a/b' }],
     [{ name: 'Fake.app/A' }, { name: 'Fake.app/a' }],
+    // 特殊 file（fifo・文字 device・block device・socket）
+    [{ name: 'Fake.app/fifo', mode: 0o010644 }], [{ name: 'Fake.app/chr', mode: 0o020644 }],
+    [{ name: 'Fake.app/blk', mode: 0o060644 }], [{ name: 'Fake.app/sock', mode: 0o140644 }],
   ];
   for (const entries of bad) {
     fs.writeFileSync(file, zipBytes(entries));
