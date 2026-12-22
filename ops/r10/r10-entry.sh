@@ -7,22 +7,25 @@
 # 起動し直す物: service（io.agent-hand.release-service）と入口（io.agent-hand.superbash-release）。入口は起動時に command の一覧を固定するため。
 set -u
 export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
-ROOT=/var/db/superbash-release
-STAGE=$HOME/r10-entry-stage
+ROOT=${R10E_ROOT:-/var/db/superbash-release}
+STAGE=${R10E_STAGE:-$HOME/r10-entry-stage}
 TGZ=superbash-bantou-0.9.0.tgz
-SVC=io.agent-hand.release-service
-ENT=io.agent-hand.superbash-release
+SVC=${R10E_SVC:-io.agent-hand.release-service}
+ENT=${R10E_ENT:-io.agent-hand.superbash-release}
 U=_sbrelease
 PRINCIPAL=r4-remote
 SFX=pre-r10e
 CFG=$ROOT/etc/config.json
 SOCK=$ROOT/run/remote.sock
-MCP=http://127.0.0.1:7391/mcp
+EPORT=${R10E_EPORT:-7391}
+UPORT=${R10E_UPORT:-8443}
+MCP=http://127.0.0.1:$EPORT/mcp
 MARK=prepare-download
+echo "target: root=$ROOT svc=$SVC ent=$ENT entry_port=$EPORT upload_port=$UPORT"
 
 job_pid() { sudo -n launchctl print system/$1 2>/dev/null | awk '$1=="pid" && $2=="="{print $3; exit}'; }
 listening() { sudo -n lsof -nP -iTCP:$1 -sTCP:LISTEN 2>/dev/null | grep -c LISTEN; }
-established() { sudo -n lsof -nP -iTCP:7391 -iTCP:8443 2>/dev/null | grep -c ESTABLISHED; }
+established() { sudo -n lsof -nP -iTCP:$EPORT -iTCP:$UPORT 2>/dev/null | grep -c ESTABLISHED; }
 unfinished() { cd / && sudo -n -u $U /usr/bin/sqlite3 -readonly $ROOT/data/ledger.sqlite "select count(*) from jobs where state not in ('succeeded','failed') or (state='failed' and error_code='interrupted')" 2>/dev/null; }
 
 can_connect() { # <socket>: 実際に接続できるか（file があるだけでは成功としない）
@@ -48,7 +51,7 @@ restart_svc() { # 新しい pid で動き、pid が安定し、socket へ接続�
     sleep 2
     new=$(job_pid $SVC)
     [ -n "$new" ] && [ "$new" != "$old" ] || continue
-    can_connect $SOCK && [ "$(listening 8443)" != 0 ] && { ok=1; break; }
+    can_connect $SOCK && [ "$(listening $UPORT)" != 0 ] && { ok=1; break; }
   done
   sudo -n tail -n 3 $ROOT/log/service.err.log | cut -c1-240
   [ $ok = 1 ] || { echo "service の起動を確認できない（old_pid=${old:-なし} new_pid=${new:-なし}）"; return 1; }
@@ -65,7 +68,7 @@ restart_ent() { # <期待: yes|no>: 入口を起動し直し、tools/list に MA
   for i in $(seq 1 60); do
     sleep 2
     new=$(job_pid $ENT)
-    [ -n "$new" ] && [ "$new" != "$old" ] && [ "$(listening 7391)" != 0 ] && { ok=1; break; }
+    [ -n "$new" ] && [ "$new" != "$old" ] && [ "$(listening $EPORT)" != 0 ] && { ok=1; break; }
   done
   [ $ok = 1 ] || { echo "入口の起動を確認できない（old_pid=${old:-なし} new_pid=${new:-なし}）"; return 1; }
   n=''
@@ -82,7 +85,7 @@ status() {
   sudo -n ls -la $ROOT/etc | grep -E 'config' | cut -c1-110
   echo "pkg_tgz_sha256=$(sudo -n shasum -a 256 $ROOT/pkg/$TGZ | cut -d' ' -f1)"
   sudo -n node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(JSON.stringify({sockets:c.sockets.map(s=>[s.path,s.principal,s.mode]),listen:c.upload.listen,publicBase:c.upload.publicBase,policies:Object.keys(c.policies||{}),projects:Object.keys(c.projects||{}).length}))' $CFG
-  sudo -n lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | grep -E ':(8443|7391) ' | awk '{print $1, $2, $3, $9}' | sort -u
+  sudo -n lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | grep -E ":($UPORT|$EPORT) " | awk '{print $1, $2, $3, $9}' | sort -u
   echo "unfinished_jobs=$(unfinished) established=$(established) mark_in_list=$(tools_count $MARK)"
 }
 
@@ -98,7 +101,7 @@ rollback() {
   if ! sudo -n test -d $ROOT/pkg/package.$SFX; then
     if sudo -n sh -c "ls -d $ROOT/pkg/package.$SFX.restored-* >/dev/null 2>&1"; then
       echo '控えは退避済み（前の rollback で戻し済み）。変更せず、状態だけ確かめる'
-      can_connect $SOCK && [ "$(listening 7391)" != 0 ] && { echo '動いている'; return 0; }
+      can_connect $SOCK && [ "$(listening $EPORT)" != 0 ] && { echo '動いている'; return 0; }
       echo 'socket か入口へ届かない'; return 1
     fi
     echo '控えが無い（未適用）'; return 1
@@ -140,7 +143,7 @@ apply() {
   active=$(unfinished)
   [ "$active" = 0 ] || { echo "終わっていない job がある、または台帳が読めない（${active:-読めない}）。何も変えていない"; return 1; }
   est=$(established)
-  [ "$est" = 0 ] || { echo "7391・8443 に確立済みの接続がある（$est 本）。何も変えていない"; return 1; }
+  [ "$est" = 0 ] || { echo "$EPORT・$UPORT に確立済みの接続がある（$est 本）。何も変えていない"; return 1; }
   echo 'active_jobs=0 established=0'
   # 控えを先に全部そろえる。そろうまで本体には触れない
   copy_atomic $CFG $CFG.$SFX || { echo '設定の控えが作れない（何も変えていない）'; return 1; }
