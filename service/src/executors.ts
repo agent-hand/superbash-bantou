@@ -57,8 +57,25 @@ function sha256File(file) {
   });
 }
 
+/**
+ * `security find-identity -p codesigning <keychain>` の「Matching identities」の節の identity。
+ * 自己署名の証明書は「Valid identities only」に出ないので、Matching の節で数える。note は末尾の括弧（期限切れなど）。
+ */
+export function matchingIdentities(text) {
+  const s = String(text);
+  const from = s.indexOf('Matching identities');
+  if (from < 0) return [];
+  const to = s.indexOf('Valid identities only', from);
+  const out = [];
+  for (const m of s.slice(from, to < 0 ? undefined : to).matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"[^"\n]*"(.*)$/gm)) out.push({ sha1: m[1], note: m[2].trim() });
+  return out;
+}
+
 export function createExecutors({ config, tool = codesign, platform = process.platform } = {}) {
   const env = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: process.env.HOME ?? '', LANG: 'C' };
+  // 署名専用の keychain（管理設定）。鍵を使う子 process だけ、HOME を専用の dir に向ける（検索先がその keychain だけになる）。
+  const kc = config.signing ?? null;
+  const keyEnv = kc ? { ...env, HOME: kc.home } : env;
   const workOf = (ctx) => path.join(config.dataDir, 'work', ctx.job.id);
   const limitOf = (project) => Math.min(project.maxBytes * 8, ZIP_LIMIT);
 
@@ -71,19 +88,38 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
   /** 製品の登録から、署名の方式と identity を決める。 */
   function planOf(project) {
     const method = project.signing.method;
-    if (method === 'adhoc') return { method, identity: null, expected: 'adhoc', redact: (s) => String(s) };
-    const identity = typeof project.signing.identity === 'string' ? project.signing.identity : '';
-    const redact = (s) => (identity.length >= 4 ? String(s).split(identity).join('<identity>') : String(s));
-    return { method, identity, expected: 'certificate', redact };
+    if (method === 'adhoc') return { method, identity: null, sha256: null, expected: 'adhoc', env, redact: (s) => String(s) };
+    const s = project.signing;
+    const name = typeof s.identity === 'string' ? s.identity : '';
+    // identity は証明書の SHA-1 の完全一致で選ぶ（名前では選ばない）。
+    const sha1 = typeof s.certSha1 === 'string' ? s.certSha1.toUpperCase() : '';
+    const sha256 = typeof s.certSha256 === 'string' ? s.certSha256.toLowerCase() : '';
+    const hide = [[name, '<identity>'], [sha1, '<identity>'], [kc?.keychain, '<keychain>'], [kc?.secretFile, '<secret-file>']].filter(([v]) => typeof v === 'string' && v.length >= 4);
+    const redact = (t) => hide.reduce((a, [v, to]) => a.split(v).join(to), String(t));
+    return { method, identity: sha1, sha256, expected: 'certificate', env: keyEnv, redact };
   }
 
-  /** 登録された identity が、このアカウントの keychain から使えるか。使えなければ止める。 */
-  function requireKey(plan) {
+  /**
+   * 署名専用の keychain を helper で解錠し、登録された指紋の identity がその keychain にちょうど 1 件ある事を確かめる。
+   * 既定の検索先からは探さない。使えなければ止める（ほかの方式へ落とさない）。
+   */
+  function openKey(plan) {
     if (plan.method === 'adhoc') return;
-    const gone = (why) => new StageError('signing-key-unavailable', `登録された方式（${plan.method}）の鍵が使えない: ${why}`, { step: 'find-identity', resumable: true });
-    if (!plan.identity) throw gone('identity が登録されていない');
-    const r = runSync('security', ['find-identity', '-p', 'codesigning'], { env, timeout: 60_000 });
-    if (!r.ok || !r.stdout.includes(`"${plan.identity}"`)) throw gone('keychain に identity が無い');
+    const gone = (why, step) => new StageError('signing-key-unavailable', `登録された方式（${plan.method}）の鍵が使えない: ${why}`, { step, resumable: true });
+    if (!kc) throw gone('署名専用の keychain が管理設定に登録されていない', 'keychain-config');
+    if (!plan.identity || !plan.sha256) throw gone('証明書の指紋が登録されていない', 'keychain-config');
+    const u = runSync(kc.helper, ['unlock', kc.keychain, kc.secretFile], { env: plan.env, timeout: 60_000 });
+    if (!u.ok) throw gone('署名専用の keychain を解錠できない', 'keychain-unlock');
+    const r = runSync('security', ['find-identity', '-p', 'codesigning', kc.keychain], { env: plan.env, timeout: 60_000 });
+    const ids = r.ok ? matchingIdentities(r.stdout) : [];
+    if (ids.length !== 1 || ids[0].sha1 !== plan.identity) throw gone('署名専用の keychain の identity が、登録された指紋の 1 件だけではない', 'find-identity');
+    if (/CERT_EXPIRED|CERT_NOT_VALID_YET/.test(ids[0].note)) throw gone('証明書が有効期間の外', 'find-identity');
+  }
+
+  /** 署名専用の keychain を施錠する（鍵を使わない方式では何もしない）。 */
+  function closeKey(plan) {
+    if (plan.method === 'adhoc' || !kc) return true;
+    return runSync(kc.helper, ['lock', kc.keychain], { env: plan.env, timeout: 60_000 }).ok;
   }
 
   async function extract(ctx, destination) {
@@ -101,7 +137,19 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
   async function signTree(ctx) {
     if (platform !== 'darwin') throw new StageError('signing-key-unavailable', 'mac（darwin）でしか署名できない', { resumable: true });
     const plan = planOf(ctx.project);
-    requireKey(plan);
+    let done = false;
+    try {
+      openKey(plan);
+      const state = await signUnlocked(ctx, plan);
+      done = true;
+      return state;
+    } finally {
+      // 成否に関わらず施錠する。署名が通っても施錠できなければ失敗にする（元の失敗は上書きしない）。
+      if (!closeKey(plan) && done) throw new StageError('signing-failed', '署名専用の keychain を施錠できない', { step: 'keychain-lock', resumable: true });
+    }
+  }
+
+  async function signUnlocked(ctx, plan) {
     const w = workOf(ctx);
     const tree = path.join(w, 'tree');
     fs.rmSync(path.join(w, 'signed.json'), { force: true });
@@ -117,7 +165,7 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
     const targets = layout === 'app' ? [...files, archive.root] : files;
     for (const rel of targets) {
       if (ctx.signal.aborted) throw new StageError('interrupted', '中断', { resumable: true });
-      const s = tool.sign(path.join(tree, rel), { identity: plan.identity ?? '-', noTimestamp: plan.method !== 'developer-id', runtime: ctx.project.signing.runtime === true, env });
+      const s = tool.sign(path.join(tree, rel), { identity: plan.identity ?? '-', keychain: plan.method === 'adhoc' ? undefined : kc.keychain, noTimestamp: plan.method !== 'developer-id', runtime: ctx.project.signing.runtime === true, env: plan.env });
       if (!s.ok) {
         const msg = plan.redact(s.message ?? '');
         if (plan.method !== 'adhoc' && KEY_MISSING_RE.test(msg)) throw new StageError('signing-key-unavailable', `登録された方式（${plan.method}）の鍵が使えない: ${msg}`, { step: 'codesign', resumable: true });
@@ -145,10 +193,12 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
     const mismatch = (m) => new StageError('signature-mismatch', m, { step: 'codesign-verify', resumable: true });
     for (const rel of state.targets) {
       const p = path.join(base, rel);
-      const v = tool.verify(p, { env });
+      const v = tool.verify(p, { env: plan.env });
       if (!v.ok) throw mismatch(`署名の確かめが通らない: ${plan.redact(v.message ?? '')}`);
-      const d = tool.describe(p, { env });
+      const d = tool.describe(p, { env: plan.env });
       if (d.kind !== plan.expected) throw mismatch(`署名が ${plan.expected} でない（${d.kind}）`);
+      // 署名した leaf の証明書を取り出し、登録された SHA-256 と照合する（名前や Authority の表示では決めない）。
+      if (plan.sha256 && tool.leafSha256(p, { env: plan.env, dir: workOf(ctx) }) !== plan.sha256) throw mismatch('署名した証明書が登録された指紋と違う');
       if (typeof want.runtime === 'boolean' && d.runtime !== want.runtime) throw mismatch('hardened runtime の flag が登録と違う');
       if (rel === state.root && typeof want.identifier === 'string' && d.identifier !== want.identifier) throw mismatch('identifier が登録と違う');
     }

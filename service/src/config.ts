@@ -12,6 +12,9 @@ export const FORMATS = Object.freeze(['zip', 'dmg', 'tar.gz']);
 const OUTPUT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
 const VOLUME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,26}$/;
 
+const SHA1_RE = /^[0-9A-Fa-f]{40}$/;
+const SHA256_RE = /^[0-9A-Fa-f]{64}$/;
+
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const PRINCIPAL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -36,6 +39,13 @@ function normalizeProject(id, p) {
   if (!Array.isArray(p.kinds) || p.kinds.length === 0 || p.kinds.some((k) => !KINDS.includes(k))) bad(`projects.${id}.kinds`);
   if (!isObj(p.signing) || !METHODS.includes(p.signing.method)) bad(`projects.${id}.signing.method は ${METHODS.join('・')} のどれか`);
   if (p.signing.runtime !== undefined && typeof p.signing.runtime !== 'boolean') bad(`projects.${id}.signing.runtime は真偽値`);
+  // 鍵を使う方式の identity は、証明書の指紋で決める（SHA-1 で選び、署名した物の leaf を SHA-256 で照合する）。
+  const signing = { ...p.signing };
+  for (const [key, re] of [['certSha1', SHA1_RE], ['certSha256', SHA256_RE]]) {
+    if (signing[key] === undefined) continue;
+    if (typeof signing[key] !== 'string' || !re.test(signing[key])) bad(`projects.${id}.signing.${key} は hex の指紋`);
+    signing[key] = key === 'certSha1' ? signing[key].toUpperCase() : signing[key].toLowerCase();
+  }
   const grants = {};
   for (const [who, perms] of Object.entries(isObj(p.grants) ? p.grants : {})) {
     if (!PRINCIPAL_RE.test(who)) bad(`projects.${id}.grants の主体 ${JSON.stringify(who)}`);
@@ -59,10 +69,22 @@ function normalizeProject(id, p) {
     kinds: [...p.kinds],
     maxBytes: posInt(p.maxBytes, `projects.${id}.maxBytes`),
     arch: Array.isArray(p.arch) ? [...p.arch] : null,
-    signing: { ...p.signing },
+    signing,
     output: { format, name: o.name ?? null, volumeName: o.volumeName ?? null },
     grants,
     distribution: { ...d, channel: typeof d.channel === 'string' ? d.channel : 'verification', visibility, returnUrls },
+  };
+}
+
+/** 署名専用の keychain（file 型）の置き場。管理設定にだけ書く（要求・入口の引数からは受けない）。 */
+function normalizeSigning(s) {
+  if (s === undefined || s === null) return null;
+  if (!isObj(s)) bad('signing');
+  return {
+    keychain: absPath(s.keychain, 'signing.keychain'),
+    secretFile: absPath(s.secretFile, 'signing.secretFile'),
+    helper: absPath(s.helper, 'signing.helper'),
+    home: absPath(s.home, 'signing.home'),
   };
 }
 
@@ -90,7 +112,7 @@ export function normalizeConfig(raw) {
   };
   const projects = {};
   for (const [id, p] of Object.entries(isObj(raw.projects) ? raw.projects : {})) projects[id] = normalizeProject(id, p);
-  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), projects };
+  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), signing: normalizeSigning(raw.signing), projects };
 }
 
 /** 管理設定を読む。ほかの user が書ける file は読まない。 */

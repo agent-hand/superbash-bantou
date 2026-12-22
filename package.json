@@ -10,7 +10,8 @@
   "files": [
     ".manifest/",
     "tools/",
-    "service/dist/"
+    "service/dist/",
+    "service/keychain/"
   ],
   "engines": {
     "node": ">=18"

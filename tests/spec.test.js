@@ -21,7 +21,7 @@ test('package.json は toolset の形（bin を並べない・files は .manifes
   assert.equal(pkg.version, '0.8.0');
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.repository.url, 'git+https://github.com/agent-hand/superbash-bantou.git');
-  assert.deepEqual(pkg.files, ['.manifest/', 'tools/', 'service/dist/']);
+  assert.deepEqual(pkg.files, ['.manifest/', 'tools/', 'service/dist/', 'service/keychain/']);
   assert.equal(pkg.bin, undefined);
 });
 

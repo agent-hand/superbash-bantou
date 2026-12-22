@@ -1,0 +1,46 @@
+#!/bin/sh
+# 署名専用の keychain の setup の入口（root で起動する。agent-hand/superbash#20）。
+# 使い方: sudo release-keychain-setup [<identity.p12>]
+# root でするのは、p12 を読み取り用に開く事と、サービス用の user へ権限を落とす事だけ。
+# 本体（隣の release-keychain-setup.mjs）は、サービス用の user で、固定の環境（PATH・HOME・LANG だけ）で動く。
+# p12 は標準入力で渡す。password は本体が端末から echo なしで読む（引数・環境変数には載せない）。
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 077
+say() { echo "release-keychain-setup: $*" >&2; }
+
+[ "$(/usr/bin/id -u)" = 0 ] || { say 'sudo で実行する'; exit 77; }
+[ $# -le 1 ] || { say '使い方: sudo release-keychain-setup [<identity.p12>]'; exit 64; }
+
+DIR=$(cd "$(/usr/bin/dirname "$0")" && pwd -P) || exit 1
+SELF=$DIR/release-keychain-setup
+CONF=$DIR/release-keychain-setup.json
+MJS=$DIR/release-keychain-setup.mjs
+
+# root の持ち物で、group・ほかの user が書けない事。
+owned() {
+  [ ! -L "$1" ] || return 1
+  [ "$(/usr/bin/stat -f %u "$1")" = 0 ] || return 1
+  case "$(/usr/bin/stat -f %Lp "$1")" in *[2367]? | *[2367]) return 1 ;; esac
+  return 0
+}
+for f in "$DIR" "$SELF" "$CONF" "$MJS"; do
+  owned "$f" || { say "root の持ち物でないか、ほかの user が書ける: $f"; exit 1; }
+done
+
+SVC=$(/usr/bin/plutil -extract user raw -o - "$CONF" 2>/dev/null) || { say '設定の user が読めない'; exit 1; }
+NODE=$(/usr/bin/plutil -extract node raw -o - "$CONF" 2>/dev/null) || { say '設定の node が読めない'; exit 1; }
+case "$SVC" in '' | root | *[!a-z0-9_-]*) say '設定の user が不正'; exit 1 ;; esac
+case "$NODE" in /*) ;; *) say '設定の node が不正'; exit 1 ;; esac
+case "$NODE" in *[!A-Za-z0-9._/-]*) say '設定の node が不正'; exit 1 ;; esac
+[ -x "$NODE" ] || { say '設定の node が実行できない'; exit 1; }
+/usr/bin/id -u "$SVC" >/dev/null 2>&1 || { say 'サービス用の user が無い'; exit 1; }
+
+cd / || exit 1
+if [ $# -eq 1 ]; then
+  case "$1" in /*) ;; *) say 'p12 は絶対 path で渡す'; exit 64 ;; esac
+  { [ -f "$1" ] && [ ! -L "$1" ]; } || { say 'p12 が普通の file でない'; exit 1; }
+  exec /usr/bin/sudo -n -u "$SVC" /usr/bin/env -i "PATH=$PATH" HOME=/var/empty LANG=C "$NODE" "$MJS" --p12-stdin < "$1"
+fi
+exec /usr/bin/sudo -n -u "$SVC" /usr/bin/env -i "PATH=$PATH" HOME=/var/empty LANG=C "$NODE" "$MJS" < /dev/null
