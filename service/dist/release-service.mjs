@@ -9,11 +9,12 @@ var __export = (target, all) => {
 import path8 from "node:path";
 
 // service/src/app.ts
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 import path3 from "node:path";
 
 // service/src/core.ts
 import crypto2 from "node:crypto";
+import fs3 from "node:fs";
 
 // service/src/config.ts
 import fs from "node:fs";
@@ -340,9 +341,17 @@ var no = (error_code, error) => ({ ok: false, error_code, error });
 var isObj2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 var str = (v, re) => typeof v === "string" && re.test(v);
 var INVALID = () => no("invalid-request", "\u8981\u6C42\u306E\u5F62\u304C\u4E0D\u6B63");
+function tlsPin(config) {
+  const t = config.upload.tls;
+  if (!t) return null;
+  const x = new crypto2.X509Certificate(fs3.readFileSync(t.certFile));
+  return { cert_pem: x.toString(), cert_sha256: x.fingerprint256.replace(/:/g, "").toLowerCase() };
+}
 function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wake = () => {
 } }) {
   const projectOf = (id, principal) => resolveProject(config, id, principal);
+  const pin = tlsPin(config);
+  const pinned = pin ? { tls: pin } : {};
   const can = (principal, p, perm) => Object.hasOwn(p.grants, principal) && p.grants[principal].includes(perm);
   function prepareUpload(principal, a) {
     if (!str(a.project, RE.project) || !str(a.version, RE.version) || !KINDS.includes(a.kind) || !Number.isSafeInteger(a.bytes) || a.bytes <= 0 || !str(a.sha256, RE.sha256)) return INVALID();
@@ -357,7 +366,7 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
     const expires_at = stamp(new Date(now().getTime() + config.upload.ttlSeconds * 1e3));
     store.createUpload({ id, principal, project: a.project, version: a.version, kind: a.kind, bytes: a.bytes, sha256: a.sha256, token_hash: hashToken(token), expires_at });
     store.audit(principal, "prepare-upload", id, { project: a.project, version: a.version, kind: a.kind, bytes: a.bytes, sha256: a.sha256 });
-    return { ok: true, upload_id: id, expires_at, upload: { method: "PUT", url: `${config.upload.publicBase}/u/${token}`, headers: { "Content-Type": "application/octet-stream" } } };
+    return { ok: true, upload_id: id, expires_at, upload: { method: "PUT", url: `${config.upload.publicBase}/u/${token}`, headers: { "Content-Type": "application/octet-stream" }, ...pinned } };
   }
   function resolveUpload(principal, a) {
     const u = store.getUpload(a.upload_id);
@@ -446,7 +455,7 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
     const expires_at = stamp(new Date(now().getTime() + config.upload.ttlSeconds * 1e3));
     store.createDownload({ id, principal, job_id: j.id, name: art.name, token_hash: hashToken(token), expires_at });
     store.audit(principal, "prepare-download", id, { job_id: j.id, name: art.name });
-    return { ok: true, download_id: id, expires_at, artifact: { name: art.name, sha256: art.sha256, bytes: art.bytes }, download: { method: "GET", url: `${config.upload.publicBase}/d/${token}` } };
+    return { ok: true, download_id: id, expires_at, artifact: { name: art.name, sha256: art.sha256, bytes: art.bytes }, download: { method: "GET", url: `${config.upload.publicBase}/d/${token}`, ...pinned } };
   }
   const OPS = { "prepare-upload": prepareUpload, "prepare-download": prepareDownload, submit, status };
   function handle(principal, req) {
@@ -463,7 +472,7 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
 
 // service/src/receiver.ts
 import crypto3 from "node:crypto";
-import fs3 from "node:fs";
+import fs4 from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path2 from "node:path";
@@ -486,7 +495,7 @@ function sweepUploads({ config, store, now = () => /* @__PURE__ */ new Date() })
   const limit = stamp(new Date(now().getTime() - config.retentionDays * DAY_MS));
   for (const u of store.uploadsIn("finalized")) {
     if (u.finalized_at >= limit || store.liveJobsOfUpload(u.id) > 0) continue;
-    fs3.rmSync(path2.dirname(u.path), { recursive: true, force: true });
+    fs4.rmSync(path2.dirname(u.path), { recursive: true, force: true });
     store.setUploadState(u.id, "deleted");
     store.audit(u.principal, "upload-deleted", u.id);
   }
@@ -494,15 +503,15 @@ function sweepUploads({ config, store, now = () => /* @__PURE__ */ new Date() })
 function sha256Fd(file, fd) {
   return new Promise((resolve, reject) => {
     const h = crypto3.createHash("sha256");
-    fs3.createReadStream(file, { fd, start: 0, autoClose: false }).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
+    fs4.createReadStream(file, { fd, start: 0, autoClose: false }).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
   });
 }
 async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Date() }) {
   const incoming = path2.join(config.dataDir, "incoming");
   const kept = path2.join(config.dataDir, "uploads");
-  fs3.rmSync(incoming, { recursive: true, force: true });
-  fs3.mkdirSync(incoming, { recursive: true, mode: 448 });
-  fs3.mkdirSync(kept, { recursive: true, mode: 448 });
+  fs4.rmSync(incoming, { recursive: true, force: true });
+  fs4.mkdirSync(incoming, { recursive: true, mode: 448 });
+  fs4.mkdirSync(kept, { recursive: true, mode: 448 });
   for (const u of store.uploadsIn("receiving")) {
     store.setUploadState(u.id, "rejected");
     store.audit(u.principal, "upload-rejected", u.id, { reason: "interrupted" });
@@ -522,13 +531,13 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
     const file = path2.join(config.dataDir, "work", job.id, "out", path2.basename(art.name));
     let fd;
     try {
-      fd = fs3.openSync(file, fs3.constants.O_RDONLY | fs3.constants.O_NOFOLLOW);
+      fd = fs4.openSync(file, fs4.constants.O_RDONLY | fs4.constants.O_NOFOLLOW);
     } catch {
       return send(404);
     }
     let handed = false;
     try {
-      const st = fs3.fstatSync(fd);
+      const st = fs4.fstatSync(fd);
       if (!st.isFile() || st.size !== art.bytes) return send(404);
       if (await sha256Fd(file, fd) !== art.sha256) {
         store.audit(dl.principal, "download-mismatch", dl.id, { job_id: job.id, name: art.name });
@@ -538,14 +547,14 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
       res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": st.size, "X-Content-Sha256": art.sha256, Connection: "close" });
       handed = true;
       try {
-        await pipeline(fs3.createReadStream(file, { fd, start: 0 }), res);
+        await pipeline(fs4.createReadStream(file, { fd, start: 0 }), res);
         store.audit(dl.principal, "download-served", dl.id, { job_id: job.id, name: art.name, bytes: st.size });
       } catch {
         store.audit(dl.principal, "download-aborted", dl.id, { job_id: job.id, name: art.name });
         res.destroy();
       }
     } finally {
-      if (!handed) fs3.closeSync(fd);
+      if (!handed) fs4.closeSync(fd);
     }
   }
   async function handler(req, res) {
@@ -570,7 +579,7 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
     if (!store.claimUpload(up.id)) return send(409);
     const part = path2.join(incoming, `${up.id}.part`);
     const reject = (status, reason) => {
-      fs3.rmSync(part, { force: true });
+      fs4.rmSync(part, { force: true });
       store.setUploadState(up.id, "rejected");
       store.audit(up.principal, "upload-rejected", up.id, { reason });
       res.on("finish", () => req.destroy());
@@ -589,17 +598,17 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
       }
     });
     try {
-      await pipeline(req, meter, fs3.createWriteStream(part, { flags: "wx", mode: 384 }));
+      await pipeline(req, meter, fs4.createWriteStream(part, { flags: "wx", mode: 384 }));
     } catch (e) {
       return reject(e && e.tooLarge ? 413 : 400, e && e.tooLarge ? "size" : "aborted");
     }
     if (count !== up.bytes) return reject(400, "size");
     if (hash.digest("hex") !== up.sha256) return reject(422, "sha256");
     const dir = path2.join(kept, up.id);
-    fs3.mkdirSync(dir, { mode: 448 });
+    fs4.mkdirSync(dir, { mode: 448 });
     const dest = path2.join(dir, "input");
-    fs3.renameSync(part, dest);
-    fs3.chmodSync(dest, 256);
+    fs4.renameSync(part, dest);
+    fs4.chmodSync(dest, 256);
     store.finalizeUpload(up.id, dest);
     store.audit(up.principal, "upload-finalized", up.id, { bytes: count });
     send(201);
@@ -613,7 +622,7 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
     });
   };
   const tls = config.upload.tls;
-  const server = tls ? https.createServer({ cert: fs3.readFileSync(tls.certFile), key: fs3.readFileSync(tls.keyFile) }, listener) : http.createServer(listener);
+  const server = tls ? https.createServer({ cert: fs4.readFileSync(tls.certFile), key: fs4.readFileSync(tls.keyFile) }, listener) : http.createServer(listener);
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(config.upload.port, config.upload.host, resolve);
@@ -638,7 +647,7 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
 
 // service/src/runner.ts
 import crypto4 from "node:crypto";
-import fs4 from "node:fs";
+import fs5 from "node:fs";
 var STAGES = Object.freeze({
   verify: ["validating", "building", "signing", "verifying"],
   publish: ["validating", "building", "signing", "verifying", "publishing", "published"]
@@ -656,7 +665,7 @@ var StageError = class extends Error {
 function sha256File(file) {
   return new Promise((resolve, reject) => {
     const h = crypto4.createHash("sha256");
-    fs4.createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
+    fs5.createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
   });
 }
 async function checkBinding(ctx) {
@@ -664,7 +673,7 @@ async function checkBinding(ctx) {
   if (!input.path) throw new StageError("archive-invalid", "\u78BA\u5B9A\u3057\u305F\u5165\u529B\u304C\u7121\u3044", { resumable: false });
   let size;
   try {
-    size = fs4.statSync(input.path).size;
+    size = fs5.statSync(input.path).size;
   } catch {
     throw new StageError("archive-invalid", "\u4FDD\u7BA1\u3057\u305F\u5165\u529B\u304C\u7121\u3044", { resumable: false });
   }
@@ -768,7 +777,7 @@ function createRunner({ config, store, executors = {} }) {
 }
 
 // service/src/server.ts
-import fs5 from "node:fs";
+import fs6 from "node:fs";
 import net from "node:net";
 var MAX_REQUEST = 64 * 1024;
 var TIMEOUT_MS = 1e4;
@@ -806,8 +815,8 @@ async function listenSockets(sockets, handle) {
   const servers = [];
   for (const s of sockets) {
     try {
-      if (!fs5.lstatSync(s.path).isSocket()) throw new Error("socket \u306E\u5834\u6240\u306B\u5225\u306E\u7269\u304C\u3042\u308B");
-      fs5.unlinkSync(s.path);
+      if (!fs6.lstatSync(s.path).isSocket()) throw new Error("socket \u306E\u5834\u6240\u306B\u5225\u306E\u7269\u304C\u3042\u308B");
+      fs6.unlinkSync(s.path);
     } catch (e) {
       if (!e || e.code !== "ENOENT") throw e;
     }
@@ -816,7 +825,7 @@ async function listenSockets(sockets, handle) {
       server.once("error", reject);
       server.listen(s.path, resolve);
     });
-    fs5.chmodSync(s.path, s.mode);
+    fs6.chmodSync(s.path, s.mode);
     servers.push(server);
   }
   return { close: () => Promise.all(servers.map((sv) => new Promise((r) => sv.close(() => r())))) };
@@ -824,7 +833,7 @@ async function listenSockets(sockets, handle) {
 
 // service/src/app.ts
 async function start(config, { executors = {}, now = () => /* @__PURE__ */ new Date() } = {}) {
-  fs6.mkdirSync(config.dataDir, { recursive: true, mode: 448 });
+  fs7.mkdirSync(config.dataDir, { recursive: true, mode: 448 });
   const store = openStore(path3.join(config.dataDir, "ledger.sqlite"), { now });
   const runner = createRunner({ config, store, executors });
   const core = createCore({ config, store, now, wake: () => runner.wake() });
@@ -849,7 +858,7 @@ async function start(config, { executors = {}, now = () => /* @__PURE__ */ new D
 // service/src/gh-backend.ts
 import { execFile } from "node:child_process";
 import crypto5 from "node:crypto";
-import fs7 from "node:fs";
+import fs8 from "node:fs";
 import os from "node:os";
 import path4 from "node:path";
 var BackendError = class extends Error {
@@ -860,8 +869,8 @@ var BackendError = class extends Error {
 };
 function isExec(p) {
   try {
-    fs7.accessSync(p, fs7.constants.X_OK);
-    return fs7.statSync(p).isFile();
+    fs8.accessSync(p, fs8.constants.X_OK);
+    return fs8.statSync(p).isFile();
   } catch {
     return false;
   }
@@ -917,15 +926,15 @@ function createGhBackend({ env = process.env } = {}) {
     },
     /** 公開物を取り直して sha256 を計算する（API の digest には頼らない）。 */
     async fetchSha256(repo, tag, name, o = {}) {
-      const dir = fs7.mkdtempSync(path4.join(os.tmpdir(), "rsv-asset-"));
+      const dir = fs8.mkdtempSync(path4.join(os.tmpdir(), "rsv-asset-"));
       try {
         const r = await gh(["release", "download", tag, `--repo=${repo}`, `--pattern=${name}`, `--dir=${dir}`], { ...o, timeout: 18e5 });
         if (!r.ok) throw fail(r, "asset \u306E\u53D6\u308A\u76F4\u3057");
         const h = crypto5.createHash("sha256");
-        await new Promise((resolve, reject) => fs7.createReadStream(path4.join(dir, name)).on("data", (d) => h.update(d)).on("error", reject).on("end", resolve));
+        await new Promise((resolve, reject) => fs8.createReadStream(path4.join(dir, name)).on("data", (d) => h.update(d)).on("error", reject).on("end", resolve));
         return h.digest("hex");
       } finally {
-        fs7.rmSync(dir, { recursive: true, force: true });
+        fs8.rmSync(dir, { recursive: true, force: true });
       }
     },
     /** branch に置いた配布物を取り直して sha256 を計算する。無ければ null。 */
@@ -939,7 +948,7 @@ function createGhBackend({ env = process.env } = {}) {
     },
     /** 配布物を branch に新しい file として置く（既にある file の置き換えはしない: sha を付けない）。 */
     async putBinaryFile(repo, branch, file, localFile, { message }, o = {}) {
-      const body = { message, branch, content: fs7.readFileSync(localFile).toString("base64") };
+      const body = { message, branch, content: fs8.readFileSync(localFile).toString("base64") };
       const r = await gh(["api", "-X", "PUT", `repos/${repo}/contents/${file}`, "--input", "-"], { ...o, timeout: 18e5, input: JSON.stringify(body) });
       if (!r.ok) throw fail(r, "\u914D\u5E03\u7269\u306E\u914D\u7F6E");
     },
@@ -963,7 +972,7 @@ function createGhBackend({ env = process.env } = {}) {
 
 // service/src/publishers.ts
 import crypto6 from "node:crypto";
-import fs8 from "node:fs";
+import fs9 from "node:fs";
 var RE2 = {
   repo: /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/,
   ref: /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/,
@@ -976,7 +985,7 @@ var str2 = (v, re) => typeof v === "string" && re.test(v) && !v.includes("..");
 function sha256File2(file) {
   return new Promise((resolve, reject) => {
     const h = crypto6.createHash("sha256");
-    fs8.createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
+    fs9.createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
   });
 }
 function planOf(ctx, code = "publish-failed") {
@@ -1033,7 +1042,7 @@ function createPublishers({ backend, locate }) {
     const file = locate(ctx, a.name);
     let size = -1;
     try {
-      size = fs8.statSync(file).size;
+      size = fs9.statSync(file).size;
     } catch {
     }
     if (size !== a.bytes || await sha256File2(file) !== a.sha256) throw new StageError("publish-failed", "\u691C\u8A3C\u6E08\u307F\u306E\u6210\u679C\u7269\u304C\u53F0\u5E33\u3068\u9055\u3046", { step: "artifact", resumable: false });
@@ -1129,11 +1138,11 @@ function createPublishers({ backend, locate }) {
 
 // service/src/executors.ts
 import crypto9 from "node:crypto";
-import fs12 from "node:fs";
+import fs13 from "node:fs";
 import path7 from "node:path";
 
 // tools/macbuild/src/lib/app-zip.ts
-import fs9 from "node:fs";
+import fs10 from "node:fs";
 import path5 from "node:path";
 import { Readable, Transform as Transform2, Writable } from "node:stream";
 import { pipeline as pipeline2 } from "node:stream/promises";
@@ -1175,7 +1184,7 @@ function readAt(fd, length, position, size) {
   const b = Buffer.alloc(length);
   let done = 0;
   while (done < length) {
-    const n = fs9.readSync(fd, b, done, length - done, position + done);
+    const n = fs10.readSync(fd, b, done, length - done, position + done);
     if (!n) throw invalid("\u9014\u4E2D\u3067\u7D42\u308F\u3063\u3066\u3044\u308B");
     done += n;
   }
@@ -1206,9 +1215,9 @@ function entryName(bytes) {
   return { name, dir, parts };
 }
 function listZip(file, maxBytes, layout = "app") {
-  const fd = fs9.openSync(file, "r");
+  const fd = fs10.openSync(file, "r");
   try {
-    const size = fs9.fstatSync(fd).size;
+    const size = fs10.fstatSync(fd).size;
     if (size > maxBytes) throw invalid("\u5927\u304D\u3055\u306E\u4E0A\u9650\u3092\u8D85\u3048\u305F");
     if (size < 22) throw invalid("\u7D42\u7AEF\u304C\u7121\u3044");
     const tailAt = Math.max(0, size - 22 - 65535);
@@ -1290,7 +1299,7 @@ function listZip(file, maxBytes, layout = "app") {
     }
     return { root: roots[0] ?? root, roots, entries };
   } finally {
-    fs9.closeSync(fd);
+    fs10.closeSync(fd);
   }
 }
 async function inspectZip(file, { maxBytes = 4 * 1024 ** 3, destination, layout = "app" } = {}) {
@@ -1298,7 +1307,7 @@ async function inspectZip(file, { maxBytes = 4 * 1024 ** 3, destination, layout 
   for (const entry of archive.entries) {
     const target = destination ? path5.resolve(destination, ...entry.parts) : null;
     if (target && !target.startsWith(path5.resolve(destination) + path5.sep)) throw invalid("\u5C55\u958B\u5148\u306E\u5916");
-    if (target) fs9.mkdirSync(entry.dir ? target : path5.dirname(target), { recursive: true, mode: 448 });
+    if (target) fs10.mkdirSync(entry.dir ? target : path5.dirname(target), { recursive: true, mode: 448 });
     let length = 0, crc = 4294967295;
     const check = new Transform2({
       transform(chunk, encoding, callback) {
@@ -1308,10 +1317,10 @@ async function inspectZip(file, { maxBytes = 4 * 1024 ** 3, destination, layout 
         callback(null, chunk);
       }
     });
-    const sink = target && !entry.dir ? fs9.createWriteStream(target, { flags: "wx", mode: 384 }) : new Writable({ write(chunk, encoding, callback) {
+    const sink = target && !entry.dir ? fs10.createWriteStream(target, { flags: "wx", mode: 384 }) : new Writable({ write(chunk, encoding, callback) {
       callback();
     } });
-    const input = entry.compressed ? fs9.createReadStream(file, { start: entry.dataAt, end: entry.dataAt + entry.compressed - 1 }) : Readable.from([]);
+    const input = entry.compressed ? fs10.createReadStream(file, { start: entry.dataAt, end: entry.dataAt + entry.compressed - 1 }) : Readable.from([]);
     try {
       if (entry.method === 8) await pipeline2(input, createInflateRaw(), check, sink);
       else await pipeline2(input, check, sink);
@@ -1321,28 +1330,28 @@ async function inspectZip(file, { maxBytes = 4 * 1024 ** 3, destination, layout 
       throw error;
     }
     if (length !== entry.length || (crc ^ 4294967295) >>> 0 !== entry.crc) throw invalid("\u9577\u3055\u304B CRC \u304C\u4E00\u81F4\u3057\u306A\u3044");
-    if (target && !entry.dir) fs9.chmodSync(target, entry.mode & 511 || 384);
+    if (target && !entry.dir) fs10.chmodSync(target, entry.mode & 511 || 384);
   }
   return archive;
 }
 async function packApp(app, output) {
   const items = [];
   const walk = (p, name) => {
-    const st = fs9.lstatSync(p);
+    const st = fs10.lstatSync(p);
     if (st.isSymbolicLink() || !st.isFile() && !st.isDirectory()) throw invalid("\u518D zip \u306E file \u306E\u7A2E\u985E");
     items.push({ p, name: name + (st.isDirectory() ? "/" : ""), dir: st.isDirectory(), mode: st.mode });
-    if (st.isDirectory()) for (const namePart of fs9.readdirSync(p).sort()) walk(path5.join(p, namePart), name + "/" + namePart);
+    if (st.isDirectory()) for (const namePart of fs10.readdirSync(p).sort()) walk(path5.join(p, namePart), name + "/" + namePart);
   };
   for (const a of Array.isArray(app) ? app : [app]) walk(a, path5.basename(a));
   if (items.length >= 65535) throw invalid("\u518D zip \u306B zip64 \u304C\u5FC5\u8981");
-  const fd = fs9.openSync(output, "wx", 384);
+  const fd = fs10.openSync(output, "wx", 384);
   let offset = 0;
   const central = [];
   const write = (b) => {
     if (offset + b.length >= ZIP32_MAX) throw invalid("\u518D zip \u306B zip64 \u304C\u5FC5\u8981");
     let at = 0;
     while (at < b.length) {
-      const n = fs9.writeSync(fd, b, at, b.length - at);
+      const n = fs10.writeSync(fd, b, at, b.length - at);
       if (!n) throw new Error("zip \u3092\u66F8\u3051\u306A\u3044");
       at += n;
     }
@@ -1379,7 +1388,7 @@ async function packApp(app, output) {
             callback(error);
           }
         } });
-        await pipeline2(fs9.createReadStream(item.p), check, createDeflateRaw(), sink);
+        await pipeline2(fs10.createReadStream(item.p), check, createDeflateRaw(), sink);
       }
       crc = (crc ^ 4294967295) >>> 0;
       const compressed = offset - dataAt;
@@ -1415,7 +1424,7 @@ async function packApp(app, output) {
     write(end);
     return output;
   } finally {
-    fs9.closeSync(fd);
+    fs10.closeSync(fd);
   }
 }
 
@@ -1433,7 +1442,7 @@ __export(codesign_exports, {
   verifyArgs: () => verifyArgs
 });
 import crypto7 from "node:crypto";
-import fs10 from "node:fs";
+import fs11 from "node:fs";
 import os2 from "node:os";
 import path6 from "node:path";
 
@@ -1474,7 +1483,7 @@ function failure(r) {
 }
 function isDir(p) {
   try {
-    return fs10.statSync(p).isDirectory();
+    return fs11.statSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -1530,20 +1539,20 @@ ${r.stdout}`);
 function leafSha256(target, { env, dir } = {}) {
   let base = null;
   try {
-    base = fs10.mkdtempSync(path6.join(dir ?? os2.tmpdir(), "leaf-"));
+    base = fs11.mkdtempSync(path6.join(dir ?? os2.tmpdir(), "leaf-"));
     const r = runSync(CODESIGN, ["-d", `--extract-certificates=${path6.join(base, "c")}`, target], { env, timeout: 6e4 });
     if (!r.ok) return null;
-    return crypto7.createHash("sha256").update(fs10.readFileSync(path6.join(base, "c0"))).digest("hex");
+    return crypto7.createHash("sha256").update(fs11.readFileSync(path6.join(base, "c0"))).digest("hex");
   } catch {
     return null;
   } finally {
-    if (base) fs10.rmSync(base, { recursive: true, force: true });
+    if (base) fs11.rmSync(base, { recursive: true, force: true });
   }
 }
 
 // service/src/minisign.ts
 import crypto8 from "node:crypto";
-import fs11 from "node:fs";
+import fs12 from "node:fs";
 var PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
 var SPKI = Buffer.from("302a300506032b6570032100", "hex");
 var SK_BYTES = 158;
@@ -1624,16 +1633,16 @@ function readPublicKey(input) {
 }
 function blake2b(file) {
   const h = crypto8.createHash("blake2b512");
-  const fd = fs11.openSync(file, "r");
+  const fd = fs12.openSync(file, "r");
   try {
     const buf = Buffer.allocUnsafe(1 << 20);
     for (; ; ) {
-      const n = fs11.readSync(fd, buf, 0, buf.length, null);
+      const n = fs12.readSync(fd, buf, 0, buf.length, null);
       if (n <= 0) break;
       h.update(buf.subarray(0, n));
     }
   } finally {
-    fs11.closeSync(fd);
+    fs12.closeSync(fd);
   }
   return h.digest();
 }
@@ -1663,7 +1672,7 @@ function verifyFile(file, signature, publicKey) {
   const global = b64(lines[3], 64, "\u7F72\u540D");
   const sig = raw.subarray(10);
   const key = publicOf(pub.publicKey);
-  const message = alg === "ED" ? blake2b(file) : fs11.readFileSync(file);
+  const message = alg === "ED" ? blake2b(file) : fs12.readFileSync(file);
   if (!crypto8.verify(null, message, key, sig)) throw bad2("\u7F72\u540D\u304C file \u3068\u5408\u308F\u306A\u3044");
   if (!crypto8.verify(null, Buffer.concat([sig, Buffer.from(comment, "utf8")]), key, global)) throw bad2("\u7F72\u540D\u306E trusted comment \u304C\u5408\u308F\u306A\u3044");
   return { trustedComment: comment, prehashed: alg === "ED" };
@@ -1678,12 +1687,12 @@ function isMachO(file) {
   const b = Buffer.alloc(8);
   let fd;
   try {
-    fd = fs12.openSync(file, "r");
-    if (fs12.readSync(fd, b, 0, 8, 0) < 8) return false;
+    fd = fs13.openSync(file, "r");
+    if (fs13.readSync(fd, b, 0, 8, 0) < 8) return false;
   } catch {
     return false;
   } finally {
-    if (fd !== void 0) fs12.closeSync(fd);
+    if (fd !== void 0) fs13.closeSync(fd);
   }
   const magic = b.readUInt32BE(0);
   if (!MACHO.has(magic)) return false;
@@ -1693,7 +1702,7 @@ function isMachO(file) {
 function machOFiles(base) {
   const out = [];
   const walk = (dir, rel) => {
-    for (const e of fs12.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
+    for (const e of fs13.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
       const p = path7.join(dir, e.name);
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(p, r);
@@ -1706,7 +1715,7 @@ function machOFiles(base) {
 function sha256File3(file) {
   return new Promise((resolve, reject) => {
     const h = crypto9.createHash("sha256");
-    fs12.createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
+    fs13.createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
   });
 }
 function matchingIdentities(text) {
@@ -1757,8 +1766,8 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
     return runSync(kc.helper, ["lock", kc.keychain], { env: plan.env, timeout: 6e4 }).ok;
   }
   async function extract(ctx, destination) {
-    fs12.rmSync(destination, { recursive: true, force: true });
-    fs12.mkdirSync(destination, { recursive: true, mode: 448 });
+    fs13.rmSync(destination, { recursive: true, force: true });
+    fs13.mkdirSync(destination, { recursive: true, mode: 448 });
     return inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), destination, layout: layoutOf(ctx) });
   }
   function rootsOf(ctx, archive) {
@@ -1789,7 +1798,7 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
   async function signUnlocked(ctx, plan) {
     const w = workOf(ctx);
     const tree = path7.join(w, "tree");
-    fs12.rmSync(path7.join(w, "signed.json"), { force: true });
+    fs13.rmSync(path7.join(w, "signed.json"), { force: true });
     let archive;
     try {
       archive = await extract(ctx, tree);
@@ -1813,13 +1822,13 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       }
     }
     const state = { root: roots[0], roots, layout, files, targets };
-    fs12.writeFileSync(path7.join(w, "signed.json"), JSON.stringify(state), { mode: 384 });
+    fs13.writeFileSync(path7.join(w, "signed.json"), JSON.stringify(state), { mode: 384 });
     return state;
   }
   function readSigned(ctx) {
     try {
-      const s = JSON.parse(fs12.readFileSync(path7.join(workOf(ctx), "signed.json"), "utf8"));
-      return fs12.existsSync(path7.join(workOf(ctx), "tree", s.root)) ? s : null;
+      const s = JSON.parse(fs13.readFileSync(path7.join(workOf(ctx), "signed.json"), "utf8"));
+      return fs13.existsSync(path7.join(workOf(ctx), "tree", s.root)) ? s : null;
     } catch {
       return null;
     }
@@ -1860,38 +1869,38 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
     const fail = (step, r2, resumable = true) => new StageError("signature-mismatch", `dmg \u306E\u68B1\u5305\u304C\u5931\u6557\uFF08${step}\uFF09: ${String(r2 && (r2.stderr || r2.message) || "").trim().slice(-300)}`, { step, resumable });
     if (state.layout !== "app" && state.layout !== "apps") throw fail("dmg-layout", null, false);
     const roots = state.roots ?? [state.root];
-    const entries = fs12.readdirSync(tree);
+    const entries = fs13.readdirSync(tree);
     if (entries.length !== roots.length || roots.some((x) => !entries.includes(x))) throw fail("dmg-layout", null, false);
     const mnt = path7.join(w, "check");
     const detach = () => {
       if (runSync("hdiutil", ["detach", "-quiet", mnt], { env, timeout: 12e4 }).ok) return true;
       return runSync("hdiutil", ["detach", "-quiet", "-force", mnt], { env, timeout: 12e4 }).ok;
     };
-    if (fs12.existsSync(mnt)) detach();
-    fs12.rmSync(mnt, { recursive: true, force: true });
+    if (fs13.existsSync(mnt)) detach();
+    fs13.rmSync(mnt, { recursive: true, force: true });
     const vol = volumeName ?? state.root.replace(/\.app$/, "");
     let src = tree;
     let r;
     const stage = path7.join(w, "stage");
-    fs12.rmSync(stage, { recursive: true, force: true });
+    fs13.rmSync(stage, { recursive: true, force: true });
     if (state.layout === "apps") {
-      fs12.mkdirSync(stage, { recursive: true, mode: 448 });
+      fs13.mkdirSync(stage, { recursive: true, mode: 448 });
       for (const root of roots) {
         r = runSync("ditto", [path7.join(tree, root), path7.join(stage, root)], { env, timeout: 9e5 });
         if (!r.ok) throw fail("dmg-stage", r);
       }
-      fs12.symlinkSync("/Applications", path7.join(stage, "Applications"));
+      fs13.symlinkSync("/Applications", path7.join(stage, "Applications"));
       src = stage;
     }
     r = runSync("hdiutil", ["create", "-quiet", "-volname", vol, "-srcfolder", src, "-format", "UDZO", "-ov", out], { env, timeout: 9e5 });
-    fs12.rmSync(stage, { recursive: true, force: true });
+    fs13.rmSync(stage, { recursive: true, force: true });
     if (!r.ok) throw fail("dmg-create", r);
     r = runSync("hdiutil", ["verify", "-quiet", out], { env, timeout: 6e5 });
     if (!r.ok) throw fail("dmg-verify", r);
-    fs12.mkdirSync(mnt, { recursive: true, mode: 448 });
+    fs13.mkdirSync(mnt, { recursive: true, mode: 448 });
     r = runSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mnt, out], { env, timeout: 3e5 });
     if (!r.ok) {
-      fs12.rmSync(mnt, { recursive: true, force: true });
+      fs13.rmSync(mnt, { recursive: true, force: true });
       throw fail("dmg-attach", r);
     }
     let detached = false;
@@ -1899,7 +1908,7 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       checkTree(ctx, mnt, state);
     } finally {
       detached = detach();
-      if (detached) fs12.rmSync(mnt, { recursive: true, force: true });
+      if (detached) fs13.rmSync(mnt, { recursive: true, force: true });
     }
     if (!detached) throw fail("dmg-detach", null);
   }
@@ -1911,28 +1920,28 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
     let r = runSync("tar", ["-czf", tgz, "--uid", "0", "--gid", "0", "--numeric-owner", "-C", path7.join(w, "tree"), state.root], { env: tenv, timeout: 9e5 });
     if (!r.ok) throw fail("updater-tar", r.stderr || r.message);
     const check = path7.join(w, "check");
-    fs12.rmSync(check, { recursive: true, force: true });
-    fs12.mkdirSync(check, { recursive: true, mode: 448 });
+    fs13.rmSync(check, { recursive: true, force: true });
+    fs13.mkdirSync(check, { recursive: true, mode: 448 });
     try {
       r = runSync("tar", ["-xzf", tgz, "-C", check], { env: tenv, timeout: 9e5 });
       if (!r.ok) throw fail("updater-extract", r.stderr || r.message);
       const own = (rel) => rel === state.root || rel.startsWith(`${state.root}/`);
       checkTree(ctx, check, { ...state, files: state.files.filter(own), targets: state.targets.filter(own) });
     } finally {
-      fs12.rmSync(check, { recursive: true, force: true });
+      fs13.rmSync(check, { recursive: true, force: true });
     }
     let sig;
     try {
-      const password = up.passwordFile ? fs12.readFileSync(up.passwordFile, "utf8").replace(/\r?\n$/, "") : "";
-      const secret = readSecretKey(fs12.readFileSync(up.keyFile, "utf8"), password);
+      const password = up.passwordFile ? fs13.readFileSync(up.passwordFile, "utf8").replace(/\r?\n$/, "") : "";
+      const secret = readSecretKey(fs13.readFileSync(up.keyFile, "utf8"), password);
       sig = signFile(tgz, secret, { fileName: up.archive });
       verifyFile(tgz, sig.encoded, up.publicKey);
     } catch (e) {
       throw new StageError("signing-key-unavailable", `\u66F4\u65B0\u30A2\u30BB\u30C3\u30C8\u306E\u7F72\u540D\u306E\u9375\u304C\u4F7F\u3048\u306A\u3044: ${e instanceof MinisignError ? e.message : "\u9375\u306E file \u304C\u8AAD\u3081\u306A\u3044"}`, { step: "updater-key", resumable: true });
     }
-    fs12.writeFileSync(`${tgz}.sig`, sig.encoded, { mode: 384 });
+    fs13.writeFileSync(`${tgz}.sig`, sig.encoded, { mode: 384 });
     const manifest = { version: ctx.job.version, notes: up.notes, pub_date: (/* @__PURE__ */ new Date()).toISOString().replace(/\.\d{3}Z$/, "Z"), platforms: { [up.target]: { signature: sig.encoded, url: up.url.replaceAll("{version}", ctx.job.version) } } };
-    fs12.writeFileSync(path7.join(outDir, up.manifest), `${JSON.stringify(manifest, null, 2)}
+    fs13.writeFileSync(path7.join(outDir, up.manifest), `${JSON.stringify(manifest, null, 2)}
 `, { mode: 384 });
     return [up.archive, `${up.archive}.sig`, up.manifest];
   }
@@ -1941,20 +1950,20 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
     const fail = (step, r2, resumable = true) => new StageError("signature-mismatch", `tar.gz \u306E\u68B1\u5305\u304C\u5931\u6557\uFF08${step}\uFF09: ${String(r2 && (r2.stderr || r2.message) || "").trim().slice(-300)}`, { step, resumable });
     if (state.layout !== "dir") throw fail("tar-layout", null, false);
     const root = path7.join(w, "tree", state.root);
-    const names = fs12.readdirSync(root).sort();
+    const names = fs13.readdirSync(root).sort();
     if (names.length === 0 || names.some((n) => n.startsWith("-"))) throw fail("tar-layout", null, false);
     const tenv = { ...env, COPYFILE_DISABLE: "1" };
     let r = runSync("tar", ["-czf", out, "--uid", "0", "--gid", "0", "--numeric-owner", "-C", root, ...names], { env: tenv, timeout: 9e5 });
     if (!r.ok) throw fail("tar-create", r);
     const check = path7.join(w, "check");
-    fs12.rmSync(check, { recursive: true, force: true });
-    fs12.mkdirSync(path7.join(check, state.root), { recursive: true, mode: 448 });
+    fs13.rmSync(check, { recursive: true, force: true });
+    fs13.mkdirSync(path7.join(check, state.root), { recursive: true, mode: 448 });
     try {
       r = runSync("tar", ["-xzf", out, "-C", path7.join(check, state.root)], { env: tenv, timeout: 9e5 });
       if (!r.ok) throw fail("tar-extract", r);
       checkTree(ctx, check, state);
     } finally {
-      fs12.rmSync(check, { recursive: true, force: true });
+      fs13.rmSync(check, { recursive: true, force: true });
     }
   }
   return {
@@ -1978,8 +1987,8 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       const state = readSigned(ctx) ?? await signTree(ctx);
       checkTree(ctx, path7.join(w, "tree"), state);
       const outDir = path7.join(w, "out");
-      fs12.rmSync(outDir, { recursive: true, force: true });
-      fs12.mkdirSync(outDir, { recursive: true, mode: 448 });
+      fs13.rmSync(outDir, { recursive: true, force: true });
+      fs13.mkdirSync(outDir, { recursive: true, mode: 448 });
       const { format, name, volumeName } = outputOf(ctx);
       const out = path7.join(outDir, name);
       const up = format === "dmg" ? ctx.project.output?.updater ?? null : null;
@@ -1992,7 +2001,7 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
           const src = path7.join(config.dataDir, "work", ctx.evidence.id, "out", a.name);
           let size = -1;
           try {
-            size = fs12.statSync(src).size;
+            size = fs13.statSync(src).size;
           } catch {
           }
           if (size !== a.bytes || await sha256File3(src) !== a.sha256) {
@@ -2002,8 +2011,8 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
         }
         if (same) {
           for (const a of evs) {
-            fs12.copyFileSync(path7.join(config.dataDir, "work", ctx.evidence.id, "out", a.name), path7.join(outDir, a.name));
-            fs12.chmodSync(path7.join(outDir, a.name), 256);
+            fs13.copyFileSync(path7.join(config.dataDir, "work", ctx.evidence.id, "out", a.name), path7.join(outDir, a.name));
+            fs13.chmodSync(path7.join(outDir, a.name), 256);
           }
           return { signing: { method: plan.method, verified: true }, artifacts: evs.map((a) => ({ name: a.name, sha256: a.sha256, bytes: a.bytes })) };
         }
@@ -2013,39 +2022,39 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
         const src = path7.join(config.dataDir, "work", ctx.evidence.id, "out", name);
         let size = -1;
         try {
-          size = fs12.statSync(src).size;
+          size = fs13.statSync(src).size;
         } catch {
         }
         if (size === ev.bytes && await sha256File3(src) === ev.sha256) {
-          fs12.copyFileSync(src, out);
-          fs12.chmodSync(out, 256);
+          fs13.copyFileSync(src, out);
+          fs13.chmodSync(out, 256);
           return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: ev.sha256, bytes: ev.bytes }] };
         }
       }
       if (format === "dmg") {
         packDmg(ctx, state, out, volumeName);
         if (up) {
-          fs12.chmodSync(out, 256);
-          const arts = [{ name, sha256: await sha256File3(out), bytes: fs12.statSync(out).size }];
+          fs13.chmodSync(out, 256);
+          const arts = [{ name, sha256: await sha256File3(out), bytes: fs13.statSync(out).size }];
           for (const n of packUpdater(ctx, state, outDir, up)) {
             const f = path7.join(outDir, n);
-            fs12.chmodSync(f, 256);
-            arts.push({ name: n, sha256: await sha256File3(f), bytes: fs12.statSync(f).size });
+            fs13.chmodSync(f, 256);
+            arts.push({ name: n, sha256: await sha256File3(f), bytes: fs13.statSync(f).size });
           }
           return { signing: { method: plan.method, verified: true }, artifacts: arts };
         }
-        fs12.chmodSync(out, 256);
-        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs12.statSync(out).size }] };
+        fs13.chmodSync(out, 256);
+        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs13.statSync(out).size }] };
       }
       if (format === "tar.gz") {
         packTarGz(ctx, state, out);
-        fs12.chmodSync(out, 256);
-        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs12.statSync(out).size }] };
+        fs13.chmodSync(out, 256);
+        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs13.statSync(out).size }] };
       }
       await packApp(path7.join(w, "tree", state.root), out);
       const check = path7.join(w, "check");
-      fs12.rmSync(check, { recursive: true, force: true });
-      fs12.mkdirSync(check, { recursive: true, mode: 448 });
+      fs13.rmSync(check, { recursive: true, force: true });
+      fs13.mkdirSync(check, { recursive: true, mode: 448 });
       try {
         await inspectZip(out, { maxBytes: ZIP_LIMIT, destination: check, layout: state.layout });
         checkTree(ctx, check, state);
@@ -2053,10 +2062,10 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
         if (e instanceof UsageError) throw new StageError("signature-mismatch", `\u68B1\u5305\u3057\u76F4\u3057\u305F\u7269\u304C\u8AAD\u3081\u306A\u3044: ${e.message}`, { step: "repack", resumable: true });
         throw e;
       } finally {
-        fs12.rmSync(check, { recursive: true, force: true });
+        fs13.rmSync(check, { recursive: true, force: true });
       }
-      fs12.chmodSync(out, 256);
-      return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs12.statSync(out).size }] };
+      fs13.chmodSync(out, 256);
+      return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs13.statSync(out).size }] };
     }
   };
 }

@@ -131,7 +131,7 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 
 ## 2026-12-23 追記: agent-hand/superbash#10（事前登録なし・Git なしの遠隔署名。MCP 制御＋HTTP 自動転送）— 未完了
 
-この節が #10 の最新の状態。上の節はそれより前の記録で、そのまま残す。
+この節は 2026-12-23 朝までの古い状態（実機の検証より前）。#10 の最新の状態は末尾の「2026-12-23 追記 2」の節。この節と上の節は記録としてそのまま残す。
 
 - 対象: repo agent-hand/superbash-bantou、branch `r10-remote-signing`（作業元の worktree は superbash の `.scratch/r20/wt-r10`）。commit は `c7ffd20` → `93acfdd`（配置 script と手順）→ `3a378b8`（証明書を応答に載せる）で、push 済み。
 - 実施内容:
@@ -154,3 +154,35 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
   3. mac200 で未完了 job が無い事を確かめて `r10-lan.sh apply <tgz の sha256>`、`status` で確認。
   4. mini10 から既存の MCP URL だけで `remote-sign.mjs` を実行し、SHA-256 の一致・`codesign` の検証・拒否系（別主体・期限切れ・使用済み token）を確かめる。
   5. `r10-lan.sh rollback` の実動を 1 回確かめ、結果を #10 へ書く。
+
+## 2026-12-23 追記 2: agent-hand/superbash#10 — 一時の並行環境で実機検証は成功。本番への配置は未実施
+
+この節が #10 の最新の状態。
+
+- 対象: repo agent-hand/superbash-bantou、branch `r10-remote-signing`（worktree は superbash の `.scratch/r20/wt-r10`）。
+- 経緯: #10 の保留解除コメント 7967262112（既存の identity・署名方式を使い回す。新しい鍵の作成・既存鍵の変更・外部公開・資格情報の転送・OS 再起動・logout は禁止）に従い、本番の service・入口に触れない一時の並行環境で検証した。
+- 実施内容:
+  - 並行検証の script `ops/r10/r10-par.sh`（up・status・down）を追加。mac200 の上で、候補版を別 data dir `/var/db/superbash-release-r10par`・別 socket・受け渡し口 `192.168.1.200:8444`・MCP の入口 `192.168.1.200:17394`（superbash 0.4.2、`--allow-cmd release`）で一時起動する。launchd の job は plist を `/Library/LaunchDaemons` に置かない形で、再起動後は残らない。
+  - 並行環境の設定: `projects` は 0 件。未登録製品の固定ポリシー `r10-lan` へ、本番の `bantou-desktop` の登録と同じ方式（self-signed・runtime）と同じ証明書の指紋を写した。`signing` と受け渡し口の TLS の設定は本番の値を参照した（同じ署名用 keychain・同じ受け渡し口の証明書。鍵・証明書は作っていない）。
+  - `service/dist/release-service.mjs` を、検証に使った候補 tgz（sha256 `aa429751b0e88f4ab22f4db6eb99049f5197add10f34db935ebef4d7f1ef9d28`）の中身と同じ物（sha256 `94372542decee828f5c02f008ed2566fd467e8eafaa75d8a12232a712e7ae828`）へ更新した。それまでの commit の dist はこれと違っていた。
+- 確認できた事実（実機。呼び出し元は mini10 = Linux x64・node v20、作業 dir は Git の repo ではない）:
+  - `node remote-sign.mjs --mcp http://192.168.1.200:17394/mcp --project r10-hello --version 0.0.1 --kind cli-archive ...` が終了コード 0。prepare-upload → PUT http=201 → submit → status は state=succeeded・signing.method=self-signed・verified=true（job `job_08T71ZVCPR31`）→ GET http=200。
+  - 入力は 1229 bytes・sha256 `a71bbc1d…8532`。取得物 `r10-hello-0.0.1-signed.zip` は 2784 bytes・sha256 `9bcb8a2e3c82f9f0a0ed1284a3b7c28fc4092362bc575d345a4abb9ddda2e692`（service の応答・mini10・arm64 の Mac へ写した物で一致）。
+  - arm64 の Mac で `codesign --verify --strict` が終了コード 0。flags=0x10000(runtime)、Authority=bantou code signing。leaf 証明書の SHA-256 は `694940AF16579A477C3D96F3D3AC9CF91F32F085644D7735F2FF3D517D3B72FA`（既存登録の指紋と一致）。実行は終了コード 0。
+  - 本番: service（127.0.0.1:8443）は検証の前後で同じ pid。入口 7391・17392・17393 は待ち受けたまま。本番の設定 file の更新時刻は変わらず、未完了 job は前後とも 0 件。
+  - 片付け: `r10-par.sh down` が終了コード 0。mac200 の並行用 dir・job・8444/17394 の待ち受け・`~/r10-par-stage`、mini10 の `~/r10-par-client` が無い事を読み取りで確認した。
+  - 1 回目の up は data dir を作っていなかったため service が EACCES で終了した。script に data dir の作成を足して 2 回目で起動した。
+  - 結果は #10 のコメント issuecomment-7967868584 に書いた。
+- 未実施・未検証（完了として扱わない）:
+  - 本番への配置。候補版は本番の service・入口へ入れていない。既存の LAN の入口 17392・17393 は `--allow-cmd macbuild` だけで、`release` は呼べない。`r10-lan.sh` は mac200 で一度も実行していない（apply・rollback の実動は未検証）。
+  - app-archive・dmg 出力・実製品（Bantou Desktop / JAI TUI）の入力での通し。実機で通したのは小さな CLI 1 件だけ。
+  - 実機での否定系（証明書が違う受け渡し口、上限超過、期限切れ、使用済み token）。手元の試験（署名の実行系は偽物）では合格済み。
+  - 再起動後の動作。OS 再起動・logout はしていない。
+- 阻害要因: 本番への配置の形（#10 の Q1〜Q4）の回答が未着。17392 の入口は元の形で起動し直せない事を確認済み（試験起動が package.json を読めず失敗）なので、既存の入口を止める案は戻せなくなる恐れがある。別 port（17394/8444）を常設する案なら既存の経路に触れない。
+- 再開手順:
+  1. agent-hand/superbash#10 のコメントと sam の返信で、配置の形（既存の入口を起動し直すか、別 port を常設するか）と Q1〜Q4 の回答を読む。
+  2. もう一度だけ実機で試すなら: 候補 tgz を mac200 の `~/r10-par-stage/` へ置いて展開し、`ops/r10/r10-par.sh` を同じ dir へ置いて `zsh r10-par.sh up` → mini10 から `remote-sign.mjs --mcp http://192.168.1.200:17394/mcp ...` → `zsh r10-par.sh down` → `rm -rf ~/r10-par-stage`。
+  3. 残りの実機検証（app-archive・dmg・実製品の入力・否定系）を並行環境で通す。
+  4. 回答が出たら本番へ配置し（`docs/release-service-ops.md` の該当節）、結果を #10 へ書く。
+
+- 試験の補足（commit の前、手元。署名の実行系は手元の物で、mac200 の実機ではない）: `npm test` の 1 回目は tests 177 / pass 175 / fail 1 / skipped 1 だった（`tests/release-bundle.test.js:94` の dmg 梱包が dmg-verify の段で signature-mismatch）。同じ試験 file だけの再実行は 2 回とも 4 件 pass。その後の全体の再実行は tests 177 / pass 176 / fail 0 / skipped 1 で終了コード 0。1 回目の失敗の原因は未特定（再現していない）。失敗した job の dmg の mount が 1 つ残ったので手で外した。再 build した dist は検証に使った物と同じ（sha256 94372542…）。
