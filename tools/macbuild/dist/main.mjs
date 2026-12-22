@@ -967,10 +967,11 @@ function isDir(p) {
     return false;
   }
 }
-function signArgs(target, { identity, entitlements, noTimestamp, preserve = true } = {}) {
+function signArgs(target, { identity, entitlements, noTimestamp, runtime, preserve = true } = {}) {
   const id = identity || "-";
   const args5 = ["--force", "--sign", id];
   if (preserve) args5.push(PRESERVE);
+  if (runtime === true) args5.push("--options", "runtime");
   if (id !== "-") args5.push(noTimestamp ? "--timestamp=none" : "--timestamp");
   if (entitlements) args5.push("--entitlements", entitlements);
   args5.push(target);

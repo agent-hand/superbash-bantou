@@ -21,7 +21,7 @@ import path from "node:path";
 var KINDS = Object.freeze(["app-archive", "cli-archive", "source-archive"]);
 var PERMS = Object.freeze(["upload", "verify", "publish"]);
 var METHODS = Object.freeze(["adhoc", "self-signed", "developer-id"]);
-var FORMATS = Object.freeze(["zip", "dmg"]);
+var FORMATS = Object.freeze(["zip", "dmg", "tar.gz"]);
 var OUTPUT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
 var VOLUME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,26}$/;
 var ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -45,6 +45,7 @@ function normalizeProject(id, p) {
   if (!isObj(p)) bad(`projects.${id}`);
   if (!Array.isArray(p.kinds) || p.kinds.length === 0 || p.kinds.some((k) => !KINDS.includes(k))) bad(`projects.${id}.kinds`);
   if (!isObj(p.signing) || !METHODS.includes(p.signing.method)) bad(`projects.${id}.signing.method \u306F ${METHODS.join("\u30FB")} \u306E\u3069\u308C\u304B`);
+  if (p.signing.runtime !== void 0 && typeof p.signing.runtime !== "boolean") bad(`projects.${id}.signing.runtime \u306F\u771F\u507D\u5024`);
   const grants = {};
   for (const [who, perms] of Object.entries(isObj(p.grants) ? p.grants : {})) {
     if (!PRINCIPAL_RE.test(who)) bad(`projects.${id}.grants \u306E\u4E3B\u4F53 ${JSON.stringify(who)}`);
@@ -55,6 +56,7 @@ function normalizeProject(id, p) {
   const format = o.format ?? "zip";
   if (!FORMATS.includes(format)) bad(`projects.${id}.output.format \u306F ${FORMATS.join("\u30FB")} \u306E\u3069\u308C\u304B`);
   if (format === "dmg" && p.kinds.some((k) => k !== "app-archive")) bad(`projects.${id}.output.format: dmg \u306F app-archive \u3060\u3051`);
+  if (format === "tar.gz" && p.kinds.some((k) => k !== "cli-archive")) bad(`projects.${id}.output.format: tar.gz \u306F cli-archive \u3060\u3051`);
   if (o.name !== void 0 && (typeof o.name !== "string" || !OUTPUT_NAME_RE.test(o.name.replaceAll("{version}", "0")) || o.name.includes("..") || !o.name.endsWith(`.${format}`))) bad(`projects.${id}.output.name`);
   if (o.volumeName !== void 0 && (typeof o.volumeName !== "string" || !VOLUME_RE.test(o.volumeName))) bad(`projects.${id}.output.volumeName`);
   const d = isObj(p.distribution) ? p.distribution : {};
@@ -1231,10 +1233,11 @@ function isDir(p) {
     return false;
   }
 }
-function signArgs(target, { identity, entitlements, noTimestamp, preserve = true } = {}) {
+function signArgs(target, { identity, entitlements, noTimestamp, runtime, preserve = true } = {}) {
   const id = identity || "-";
   const args = ["--force", "--sign", id];
   if (preserve) args.push(PRESERVE);
+  if (runtime === true) args.push("--options", "runtime");
   if (id !== "-") args.push(noTimestamp ? "--timestamp=none" : "--timestamp");
   if (entitlements) args.push("--entitlements", entitlements);
   args.push(target);
@@ -1369,7 +1372,7 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
     const targets = layout === "app" ? [...files, archive.root] : files;
     for (const rel of targets) {
       if (ctx.signal.aborted) throw new StageError("interrupted", "\u4E2D\u65AD", { resumable: true });
-      const s = tool.sign(path6.join(tree, rel), { identity: plan.identity ?? "-", noTimestamp: plan.method !== "developer-id", env });
+      const s = tool.sign(path6.join(tree, rel), { identity: plan.identity ?? "-", noTimestamp: plan.method !== "developer-id", runtime: ctx.project.signing.runtime === true, env });
       if (!s.ok) {
         const msg = plan.redact(s.message ?? "");
         if (plan.method !== "adhoc" && KEY_MISSING_RE.test(msg)) throw new StageError("signing-key-unavailable", `\u767B\u9332\u3055\u308C\u305F\u65B9\u5F0F\uFF08${plan.method}\uFF09\u306E\u9375\u304C\u4F7F\u3048\u306A\u3044: ${msg}`, { step: "codesign", resumable: true });
@@ -1412,7 +1415,7 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
   }
   function outputOf(ctx) {
     const o = ctx.project.output ?? {};
-    const format = o.format === "dmg" ? "dmg" : "zip";
+    const format = o.format === "dmg" || o.format === "tar.gz" ? o.format : "zip";
     const name = (typeof o.name === "string" ? o.name : `${ctx.projectId}-{version}-signed.${format}`).replaceAll("{version}", ctx.job.version);
     if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/.test(name) || name.includes("..")) throw new StageError("signature-mismatch", "\u914D\u308B\u7269\u306E\u540D\u524D\u304C\u4E0D\u6B63", { step: "output-name", resumable: false });
     return { format, name, volumeName: typeof o.volumeName === "string" ? o.volumeName : null };
@@ -1450,6 +1453,27 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       if (detached) fs11.rmSync(mnt, { recursive: true, force: true });
     }
     if (!detached) throw fail("dmg-detach", null);
+  }
+  function packTarGz(ctx, state, out) {
+    const w = workOf(ctx);
+    const fail = (step, r2, resumable = true) => new StageError("signature-mismatch", `tar.gz \u306E\u68B1\u5305\u304C\u5931\u6557\uFF08${step}\uFF09: ${String(r2 && (r2.stderr || r2.message) || "").trim().slice(-300)}`, { step, resumable });
+    if (state.layout !== "dir") throw fail("tar-layout", null, false);
+    const root = path6.join(w, "tree", state.root);
+    const names = fs11.readdirSync(root).sort();
+    if (names.length === 0 || names.some((n) => n.startsWith("-"))) throw fail("tar-layout", null, false);
+    const tenv = { ...env, COPYFILE_DISABLE: "1" };
+    let r = runSync("tar", ["-czf", out, "--uid", "0", "--gid", "0", "--numeric-owner", "-C", root, ...names], { env: tenv, timeout: 9e5 });
+    if (!r.ok) throw fail("tar-create", r);
+    const check = path6.join(w, "check");
+    fs11.rmSync(check, { recursive: true, force: true });
+    fs11.mkdirSync(path6.join(check, state.root), { recursive: true, mode: 448 });
+    try {
+      r = runSync("tar", ["-xzf", out, "-C", path6.join(check, state.root)], { env: tenv, timeout: 9e5 });
+      if (!r.ok) throw fail("tar-extract", r);
+      checkTree(ctx, check, state);
+    } finally {
+      fs11.rmSync(check, { recursive: true, force: true });
+    }
   }
   return {
     /** 展開の検査（全内容と CRC）。ここでは展開しない。 */
@@ -1492,6 +1516,11 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       }
       if (format === "dmg") {
         packDmg(ctx, state, out, volumeName);
+        fs11.chmodSync(out, 256);
+        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs11.statSync(out).size }] };
+      }
+      if (format === "tar.gz") {
+        packTarGz(ctx, state, out);
         fs11.chmodSync(out, 256);
         return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs11.statSync(out).size }] };
       }
