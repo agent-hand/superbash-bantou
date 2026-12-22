@@ -47,10 +47,10 @@
 - `self-signed` と Developer ID は、サービス用の user から、GUI の対話なしで identity を使える状態にしておく必要がある。identity は keychain の中だけに置き、設定・引数・出力・log には名前以外を書かない。Tauri の updater の鍵は Apple の code 署名の鍵とは別物で、同じ keychain・同じ設定の項目に混ぜない。
 - 鍵を使う方式は、サービス専用の file 型 keychain を使う（login keychain・System keychain は使わない。GUI の login にも依らない）。
   - 置き場: `<root>/etc/signing/`（サービス用の user だけ、0700）。中は `release.keychain-db`（0600）、`keychain.secret`（解錠用の乱数、0600）、`home/`（サービスが署名の時に使う HOME。検索先はこの keychain 1 件だけ）、`setup-home/`。
-  - 作り方: `sudo <libexec>/release-keychain-setup <identity.p12 の絶対 path>` を、署名用 Mac の端末で 1 回実行する。root でするのは p12 を開く事とサービス用の user へ権限を落とす事だけ。p12 の password は端末から echo なしで読む。keychain の password は乱数で作り、`security -i` の標準入力でだけ渡す（引数・環境変数・log に載せない）。import は `-T /usr/bin/codesign`（`-A` は使わない）、続けて `set-key-partition-list -S apple-tool:,apple:` を、この keychain にだけ掛ける。
+  - 作り方: `sudo <libexec>/release-keychain-setup <identity.p12 の絶対 path>` を、署名用 Mac の端末で 1 回実行する。root でするのは p12 を開く事とサービス用の user へ権限を落とす事だけ。p12 の password は端末から echo なしで読む。keychain の password は乱数で作り、`security -i` の標準入力でだけ渡す（引数・環境変数・log に載せない）。import は `-T /usr/bin/codesign`（`-A` は使わない）、続けて `set-keychain-settings -t 600`（解錠から 600 秒で自動で施錠する。ジョブが施錠の前に落ちても開いたままにしない）と `set-key-partition-list -S apple-tool:,apple:,codesign:` を、この keychain にだけ掛ける。
   - 期待する identity は、隣の `release-keychain-setup.json`（root の持ち物）の `certSha1`・`certSha256` で決める。keychain が既にあれば検査だけをし（引数なしの `sudo release-keychain-setup` でも同じ）、指紋が違えば何も変えずに拒否する。失敗した時は作りかけの keychain と secret を消す。p12 の写しは成否に関わらず消す。
   - サービスの設定: `config.json` の `signing`（`keychain`・`secretFile`・`helper`・`home`）と、製品ごとの `signing.certSha1`・`signing.certSha256`。入口・MCP の引数からは受けない。
-  - 署名ジョブの流れ: helper（`release-keychain unlock`）で解錠 → 明示した keychain から SHA-1 の一致する identity が 1 件である事を確かめる → `codesign --keychain <path>` → 署名した物の leaf 証明書を SHA-256 で照合 → 終わりに必ず施錠する。
+  - 署名ジョブの流れ: helper（`release-keychain unlock`）で解錠 → 明示した keychain から SHA-1 の一致する identity が 1 件である事を確かめる → `codesign --keychain <path>` → 署名した物の leaf 証明書を SHA-256 で照合 → 終わりに必ず施錠する。施錠に失敗した時は、署名が失敗していても捨てずに、元の error に施錠の失敗を足して残す。
   - 自己署名の証明書に信頼設定は足していない（合成の自己署名の証明書は、信頼設定なしで署名・検証とも通った）。
 - 更新用の鍵（Tauri updater）は `<root>/etc/updater/`（サービス用の user だけ、0700・鍵は 0600）に置き、製品の `output.updater.keyFile` で指す。code 署名の keychain には入れない。
 - identity の差し替え（証明書の更新・別の identity への切替）: 途中のジョブが無い事を確かめ、`etc/signing/` を別名へ移して控えにし、`release-keychain-setup.json` の指紋を書き換えてから、setup をもう一度実行する。戻す時は、新しい `etc/signing/` を消して控えと元の json を戻す。差し替えの間、鍵を使う署名ジョブは `signing-key-unavailable` で止まる（`adhoc` の製品には影響しない）。
