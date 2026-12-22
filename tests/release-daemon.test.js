@@ -510,11 +510,30 @@ test('取得: succeeded のジョブの台帳にある成果物だけを、期�
     const d4 = call(svc, 'alice', 'prepare-download', { job_id: s.job_id });
     fs.writeFileSync(path.join(dataDir, 'work', s.job_id, 'out', 'out.zip'), Buffer.from('tampered'));
     assert.equal((await get(svc.uploadPort, d4.download.url)).status, 404);
+    // 同じ大きさで中身が違う物も返さない（SHA-256 を照合する）
+    const outFile = path.join(dataDir, 'work', s.job_id, 'out', 'out.zip');
+    const same = Buffer.from(signed);
+    same[0] ^= 1;
+    fs.writeFileSync(outFile, same);
+    assert.equal((await get(svc.uploadPort, d4.download.url)).status, 404);
+    // symlink は追わない
+    fs.rmSync(outFile);
+    fs.writeFileSync(outFile + '.real', signed);
+    fs.symlinkSync(outFile + '.real', outFile);
+    assert.equal((await get(svc.uploadPort, d4.download.url)).status, 404);
+    // 物が無い時も返さない
+    fs.rmSync(outFile);
+    assert.equal((await get(svc.uploadPort, d4.download.url)).status, 404);
+    // ここまでの拒否では token は使われていない。元へ戻すと取れ、並行の 2 本は 1 本だけが受け取る
+    fs.writeFileSync(outFile, signed);
+    const both = await Promise.all([get(svc.uploadPort, d4.download.url), get(svc.uploadPort, d4.download.url)]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+    assert.deepEqual(both.find((r) => r.status === 200).body, signed);
     // token の生の値は台帳にも監査にも無い。監査には発行と受け渡しが残る
     const rows = JSON.stringify([svc.store.downloadsIn('used'), svc.store.downloadsIn('pending'), svc.store.downloadsIn('revoked'), svc.store.downloadsIn('expired'), svc.store.auditRows()]);
     for (const d of [d1, d2, d3, d4]) assert.equal(rows.includes(new URL(d.download.url).pathname.slice(3)), false);
     const ops = svc.store.auditRows().map((r) => r.op);
-    for (const op of ['prepare-download', 'download-served', 'download-expired']) assert.ok(ops.includes(op), op);
+    for (const op of ['prepare-download', 'download-served', 'download-expired', 'download-mismatch']) assert.ok(ops.includes(op), op);
   }, { executors, clock });
 });
 

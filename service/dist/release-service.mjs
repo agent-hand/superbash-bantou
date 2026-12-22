@@ -285,12 +285,22 @@ function openStore(file, { now = () => /* @__PURE__ */ new Date() } = {}) {
     liveJobsOfUpload: (id) => Number(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE upload_id = ? AND state NOT IN ('succeeded', 'failed')").get(id).n),
     /** 取得の token を作る。同じジョブ・同じ名前の未使用の物は、先に無効にする（再発行で古い token は使えない）。 */
     createDownload(d) {
-      db.prepare("UPDATE downloads SET state = 'revoked' WHERE job_id = ? AND name = ? AND state = 'pending'").run(d.job_id, d.name);
-      db.prepare("INSERT INTO downloads (id, principal, job_id, name, token_hash, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(d.id, d.principal, d.job_id, d.name, d.token_hash, "pending", iso(), d.expires_at);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("UPDATE downloads SET state = 'revoked' WHERE job_id = ? AND name = ? AND state = 'pending'").run(d.job_id, d.name);
+        db.prepare("INSERT INTO downloads (id, principal, job_id, name, token_hash, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(d.id, d.principal, d.job_id, d.name, d.token_hash, "pending", iso(), d.expires_at);
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
     },
     downloadByTokenHash: (h) => plain(db.prepare("SELECT * FROM downloads WHERE token_hash = ?").get(h)),
     /** 1 回だけの読み出し: pending の物だけを used にする。取れたら true。 */
-    claimDownload: (id) => db.prepare("UPDATE downloads SET state = 'used', used_at = ? WHERE id = ? AND state = 'pending'").run(iso(), id).changes === 1,
+    /** at は判定の時刻。期限を過ぎた物は取れない。 */
+    claimDownload: (id, at) => db.prepare("UPDATE downloads SET state = 'used', used_at = ? WHERE id = ? AND state = 'pending' AND expires_at > ?").run(iso(), id, at).changes === 1,
+    /** pending の物だけを expired にする（使用済み・無効の物は書き換えない）。変えたら true。 */
+    expireDownload: (id) => db.prepare("UPDATE downloads SET state = 'expired' WHERE id = ? AND state = 'pending'").run(id).changes === 1,
     setDownloadState(id, state) {
       db.prepare("UPDATE downloads SET state = ? WHERE id = ?").run(state, id);
     },
@@ -470,6 +480,9 @@ function sweepUploads({ config, store, now = () => /* @__PURE__ */ new Date() })
       store.audit(u.principal, "upload-expired", u.id);
     }
   }
+  for (const d of store.downloadsIn("pending")) {
+    if (t >= d.expires_at && store.expireDownload(d.id)) store.audit(d.principal, "download-expired", d.id);
+  }
   const limit = stamp(new Date(now().getTime() - config.retentionDays * DAY_MS));
   for (const u of store.uploadsIn("finalized")) {
     if (u.finalized_at >= limit || store.liveJobsOfUpload(u.id) > 0) continue;
@@ -477,6 +490,12 @@ function sweepUploads({ config, store, now = () => /* @__PURE__ */ new Date() })
     store.setUploadState(u.id, "deleted");
     store.audit(u.principal, "upload-deleted", u.id);
   }
+}
+function sha256Fd(file, fd) {
+  return new Promise((resolve, reject) => {
+    const h = crypto3.createHash("sha256");
+    fs3.createReadStream(file, { fd, start: 0, autoClose: false }).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
+  });
 }
 async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Date() }) {
   const incoming = path2.join(config.dataDir, "incoming");
@@ -494,29 +513,39 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
     if (!dl) return send(404);
     if (dl.state !== "pending") return send(409);
     if (stamp(now()) >= dl.expires_at) {
-      store.setDownloadState(dl.id, "expired");
-      store.audit(dl.principal, "download-expired", dl.id);
+      if (store.expireDownload(dl.id)) store.audit(dl.principal, "download-expired", dl.id);
       return send(410);
     }
     const job = store.getJob(dl.job_id);
     const art = job && job.state === "succeeded" ? (job.artifacts ?? []).find((a) => a.name === dl.name) : null;
     if (!art) return send(404);
     const file = path2.join(config.dataDir, "work", job.id, "out", path2.basename(art.name));
-    let st;
+    let fd;
     try {
-      st = fs3.lstatSync(file);
+      fd = fs3.openSync(file, fs3.constants.O_RDONLY | fs3.constants.O_NOFOLLOW);
     } catch {
       return send(404);
     }
-    if (!st.isFile() || st.size !== art.bytes) return send(404);
-    if (!store.claimDownload(dl.id)) return send(409);
-    res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": st.size, "X-Content-Sha256": art.sha256, Connection: "close" });
+    let handed = false;
     try {
-      await pipeline(fs3.createReadStream(file), res);
-      store.audit(dl.principal, "download-served", dl.id, { job_id: job.id, name: art.name, bytes: st.size });
-    } catch {
-      store.audit(dl.principal, "download-aborted", dl.id, { job_id: job.id, name: art.name });
-      res.destroy();
+      const st = fs3.fstatSync(fd);
+      if (!st.isFile() || st.size !== art.bytes) return send(404);
+      if (await sha256Fd(file, fd) !== art.sha256) {
+        store.audit(dl.principal, "download-mismatch", dl.id, { job_id: job.id, name: art.name });
+        return send(404);
+      }
+      if (!store.claimDownload(dl.id, stamp(now()))) return send(409);
+      res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": st.size, "X-Content-Sha256": art.sha256, Connection: "close" });
+      handed = true;
+      try {
+        await pipeline(fs3.createReadStream(file, { fd, start: 0 }), res);
+        store.audit(dl.principal, "download-served", dl.id, { job_id: job.id, name: art.name, bytes: st.size });
+      } catch {
+        store.audit(dl.principal, "download-aborted", dl.id, { job_id: job.id, name: art.name });
+        res.destroy();
+      }
+    } finally {
+      if (!handed) fs3.closeSync(fd);
     }
   }
   async function handler(req, res) {
@@ -666,6 +695,7 @@ function createRunner({ config, store, executors = {} }) {
       store.updateJob(queued.id, { state: stage, stage, resume_stage: null, error_code: null, error: null, blocker: null });
       try {
         if (!project) throw new StageError("project-unknown", "\u88FD\u54C1\u306E\u767B\u9332\u304C\u7121\u304F\u306A\u3063\u305F", { resumable: true });
+        if (project.unregistered && queued.mode === "publish") throw new StageError("forbidden", "\u672A\u767B\u9332\u306E\u88FD\u54C1\u306F\u516C\u958B\u3067\u304D\u306A\u3044", { resumable: false });
         const ctx = {
           job: store.getJob(queued.id),
           projectId: queued.project,

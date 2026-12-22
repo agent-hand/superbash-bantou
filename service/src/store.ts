@@ -86,12 +86,22 @@ export function openStore(file, { now = () => new Date() } = {}) {
 
     /** 取得の token を作る。同じジョブ・同じ名前の未使用の物は、先に無効にする（再発行で古い token は使えない）。 */
     createDownload(d) {
-      db.prepare("UPDATE downloads SET state = 'revoked' WHERE job_id = ? AND name = ? AND state = 'pending'").run(d.job_id, d.name);
-      db.prepare('INSERT INTO downloads (id, principal, job_id, name, token_hash, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(d.id, d.principal, d.job_id, d.name, d.token_hash, 'pending', iso(), d.expires_at);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare("UPDATE downloads SET state = 'revoked' WHERE job_id = ? AND name = ? AND state = 'pending'").run(d.job_id, d.name);
+        db.prepare('INSERT INTO downloads (id, principal, job_id, name, token_hash, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(d.id, d.principal, d.job_id, d.name, d.token_hash, 'pending', iso(), d.expires_at);
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
     },
     downloadByTokenHash: (h) => plain(db.prepare('SELECT * FROM downloads WHERE token_hash = ?').get(h)),
     /** 1 回だけの読み出し: pending の物だけを used にする。取れたら true。 */
-    claimDownload: (id) => db.prepare("UPDATE downloads SET state = 'used', used_at = ? WHERE id = ? AND state = 'pending'").run(iso(), id).changes === 1,
+    /** at は判定の時刻。期限を過ぎた物は取れない。 */
+    claimDownload: (id, at) => db.prepare("UPDATE downloads SET state = 'used', used_at = ? WHERE id = ? AND state = 'pending' AND expires_at > ?").run(iso(), id, at).changes === 1,
+    /** pending の物だけを expired にする（使用済み・無効の物は書き換えない）。変えたら true。 */
+    expireDownload: (id) => db.prepare("UPDATE downloads SET state = 'expired' WHERE id = ? AND state = 'pending'").run(id).changes === 1,
     setDownloadState(id, state) {
       db.prepare('UPDATE downloads SET state = ? WHERE id = ?').run(state, id);
     },

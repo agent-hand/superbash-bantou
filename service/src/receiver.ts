@@ -26,6 +26,9 @@ export function sweepUploads({ config, store, now = () => new Date() }) {
       store.audit(u.principal, 'upload-expired', u.id);
     }
   }
+  for (const d of store.downloadsIn('pending')) {
+    if (t >= d.expires_at && store.expireDownload(d.id)) store.audit(d.principal, 'download-expired', d.id);
+  }
   const limit = stamp(new Date(now().getTime() - config.retentionDays * DAY_MS));
   for (const u of store.uploadsIn('finalized')) {
     if (u.finalized_at >= limit || store.liveJobsOfUpload(u.id) > 0) continue;
@@ -33,6 +36,14 @@ export function sweepUploads({ config, store, now = () => new Date() }) {
     store.setUploadState(u.id, 'deleted');
     store.audit(u.principal, 'upload-deleted', u.id);
   }
+}
+
+/** 開いた fd の中身の SHA-256（fd は閉じない）。 */
+function sha256Fd(file, fd) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(file, { fd, start: 0, autoClose: false }).on('data', (d) => h.update(d)).on('error', reject).on('end', () => resolve(h.digest('hex')));
+  });
 }
 
 export async function startReceiver({ config, store, now = () => new Date() }) {
@@ -54,30 +65,41 @@ export async function startReceiver({ config, store, now = () => new Date() }) {
     if (!dl) return send(404);
     if (dl.state !== 'pending') return send(409);
     if (stamp(now()) >= dl.expires_at) {
-      store.setDownloadState(dl.id, 'expired');
-      store.audit(dl.principal, 'download-expired', dl.id);
+      if (store.expireDownload(dl.id)) store.audit(dl.principal, 'download-expired', dl.id);
       return send(410);
     }
     const job = store.getJob(dl.job_id);
     const art = job && job.state === 'succeeded' ? (job.artifacts ?? []).find((a) => a.name === dl.name) : null;
     if (!art) return send(404);
     const file = path.join(config.dataDir, 'work', job.id, 'out', path.basename(art.name));
-    let st;
+    // symlink を追わずに開き、開いた物（fd）だけを検査して送る。大きさと SHA-256 が台帳と合う時だけ返す。
+    let fd;
     try {
-      st = fs.lstatSync(file);
+      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     } catch {
       return send(404);
     }
-    if (!st.isFile() || st.size !== art.bytes) return send(404);
-    if (!store.claimDownload(dl.id)) return send(409);
-    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': st.size, 'X-Content-Sha256': art.sha256, Connection: 'close' });
+    let handed = false;
     try {
-      await pipeline(fs.createReadStream(file), res);
-      store.audit(dl.principal, 'download-served', dl.id, { job_id: job.id, name: art.name, bytes: st.size });
-    } catch {
-      // 途中で切れた物は使用済みのまま。取り直すには token を発行し直す。
-      store.audit(dl.principal, 'download-aborted', dl.id, { job_id: job.id, name: art.name });
-      res.destroy();
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.size !== art.bytes) return send(404);
+      if ((await sha256Fd(file, fd)) !== art.sha256) {
+        store.audit(dl.principal, 'download-mismatch', dl.id, { job_id: job.id, name: art.name });
+        return send(404);
+      }
+      if (!store.claimDownload(dl.id, stamp(now()))) return send(409);
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': st.size, 'X-Content-Sha256': art.sha256, Connection: 'close' });
+      handed = true;
+      try {
+        await pipeline(fs.createReadStream(file, { fd, start: 0 }), res);
+        store.audit(dl.principal, 'download-served', dl.id, { job_id: job.id, name: art.name, bytes: st.size });
+      } catch {
+        // 途中で切れた物は使用済みのまま。取り直すには token を発行し直す。
+        store.audit(dl.principal, 'download-aborted', dl.id, { job_id: job.id, name: art.name });
+        res.destroy();
+      }
+    } finally {
+      if (!handed) fs.closeSync(fd);
     }
   }
 

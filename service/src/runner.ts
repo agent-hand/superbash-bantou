@@ -73,6 +73,8 @@ export function createRunner({ config, store, executors = {} }) {
       store.updateJob(queued.id, { state: stage, stage, resume_stage: null, error_code: null, error: null, blocker: null });
       try {
         if (!project) throw new StageError('project-unknown', '製品の登録が無くなった', { resumable: true });
+        // 未登録の製品は公開しない（受付でも拒むが、台帳に行があっても工程を通さない）。
+        if (project.unregistered && queued.mode === 'publish') throw new StageError('forbidden', '未登録の製品は公開できない', { resumable: false });
         const ctx = {
           job: store.getJob(queued.id),
           projectId: queued.project,
