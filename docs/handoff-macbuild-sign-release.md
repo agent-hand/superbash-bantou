@@ -260,3 +260,30 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 3. 7391 経由で未登録製品を署名し、結果を #10 へ書く。戻す時は `rollback`。
 4. 写しの片付けは mac200 で `zsh ~/r10-etest-stage/r10-etest.sh down`、その後 `rm -rf ~/r10-etest-stage`。
 - branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
+
+## 2026-12-23 07:49 追記: 署名専用 socket の案（最新。上の r10-entry.sh の再開手順より優先）
+
+### 実施内容
+- 入口 7391 を同じ MCP URL のまま release 対応にする script を追加: `ops/r10/r10-sock.sh`・`r10-sock-config.cjs`・`r10-sock-config-test.cjs`・`r10-sock-sign.sh`・`r10-sock-rb.sh`（commit 7ddce32）。
+- 方式: service に `sign.sock`（主体 `r10-sign`、mode 600、`run/` に user test の継承 ACL）を足し、入口の socket を差し替える。`policies` は `r10-sign` だけ。既存 12 製品の `grants.r4-remote` を `grants.r10-sign` へ写す。
+
+### 確認できた事実（写し r10et、入口 17397）
+- apply_exit=0、入口経由で未登録製品 r10-hello-sk 0.0.1 を署名（sign_rc=0、Authority=bantou code signing、verify_rc=0、台帳の主体 r10-sign）。
+- `remote.sock` へ直接は project-unknown。rollback_exit=0、rollback 後の入口経由も project-unknown。
+- 本番は前後で不変（service pid 99863、入口 pid 56321）。本番の読み取り: 未完了 job 0、確立済み接続 0、7391 を引数に持つ claude 9 process（koube）、台帳 r4-remote の succeeded 39・failed 18。
+- 手元の log: `.scratch/r20/mac200-sock-apply1.log`・`mac200-sock-sign2.log`・`mac200-sock-rb1.log`・`mac200-prod-read1.log`。
+
+### 未実施・未検証
+- 本番 7391 での apply・rollback・実署名（稼働影響があるため止めている）。
+- 入口の登録し直しの後の既存 claude session の継続。
+- 過去の job（主体 r4-remote）が切り替え後の入口から参照できなくなる点は設計上の想定で、未実測。
+
+### 阻害要因
+- 本番適用の許可待ち（#10 のコメント、本文の控えは `.scratch/r20/issue10-comment-sock.md`）。
+
+### 再開の手順
+1. #10 と sam の回答を確かめる。
+2. 可なら mac200 で `zsh ~/r10-sock-stage/r10-sock.sh status` → `apply aa429751b0e88f4ab22f4db6eb99049f5197add10f34db935ebef4d7f1ef9d28`（R10S_* は設定しない）。
+3. 7391 経由で未登録製品を署名し、結果を #10 へ書く。戻す時は `rollback`。
+4. mac200 に残っている物: `~/r10-sock-stage`、`~/r10-entry-stage`、`~/r10-etest-stage`、写し（案の適用前の状態で稼働中。片付けは `zsh ~/r10-etest-stage/r10-etest.sh down`）、`/tmp/r10sk`。
+- branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
