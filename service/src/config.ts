@@ -102,6 +102,26 @@ function normalizeProject(id, p) {
 }
 
 /** 署名専用の keychain（file 型）の置き場。管理設定にだけ書く（要求・入口の引数からは受けない）。 */
+/**
+ * 未登録の製品に使う、主体ごとの固定の署名ポリシー。方式・identity はここだけで決まり、要求の引数では変えられない。
+ * 権限は upload・verify だけ（publish は無い。署名済みの物を呼び出し元へ返し、配布は呼び出し元が行う）。
+ */
+function normalizePolicy(who, p) {
+  if (!PRINCIPAL_RE.test(who)) bad(`policies の主体 ${JSON.stringify(who)}`);
+  if (!isObj(p)) bad(`policies.${who}`);
+  for (const k of ['grants', 'distribution']) if (p[k] !== undefined) bad(`policies.${who}.${k} は書けない（未登録の製品は upload・verify だけで、配布しない）`);
+  if (isObj(p.output) && p.output.updater !== undefined) bad(`policies.${who}.output.updater は書けない`);
+  const n = normalizeProject('policy', { kinds: p.kinds, maxBytes: p.maxBytes, arch: p.arch, signing: p.signing, output: p.output });
+  return { ...n, grants: { [who]: ['upload', 'verify'] }, unregistered: true };
+}
+
+/** 製品の登録を解く。登録済みはその登録（権限は grants）。未登録は、その主体の固定ポリシー（無ければ null）。 */
+export function resolveProject(config, id, principal) {
+  if (Object.hasOwn(config.projects, id)) return config.projects[id];
+  if (typeof principal !== 'string' || !isObj(config.policies) || !Object.hasOwn(config.policies, principal)) return null;
+  return config.policies[principal];
+}
+
 function normalizeSigning(s) {
   if (s === undefined || s === null) return null;
   if (!isObj(s)) bad('signing');
@@ -137,7 +157,7 @@ export function normalizeConfig(raw) {
   };
   const projects = {};
   for (const [id, p] of Object.entries(isObj(raw.projects) ? raw.projects : {})) projects[id] = normalizeProject(id, p);
-  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), signing: normalizeSigning(raw.signing), projects };
+  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), signing: normalizeSigning(raw.signing), projects, policies: Object.fromEntries(Object.entries(isObj(raw.policies) ? raw.policies : {}).map(([who, p]) => [who, normalizePolicy(who, p)])) };
 }
 
 /** 管理設定を読む。ほかの user が書ける file は読まない。 */

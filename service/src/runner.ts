@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 import { redactLine } from './redact.ts';
+import { resolveProject } from './config.ts';
 
 export const STAGES = Object.freeze({
   verify: ['validating', 'building', 'signing', 'verifying'],
@@ -62,7 +63,7 @@ export function createRunner({ config, store, executors = {} }) {
 
   async function runJob(queued) {
     const order = STAGES[queued.mode];
-    const project = config.projects[queued.project];
+    const project = resolveProject(config, queued.project, queued.principal);
     const upload = queued.upload_id ? store.getUpload(queued.upload_id) : null;
     const input = { kind: queued.kind, sha256: queued.input_sha256, bytes: queued.input_bytes, path: upload && upload.state === 'finalized' ? upload.path : null, commit: queued.commit_id };
     for (let i = Math.max(0, order.indexOf(queued.resume_stage ?? '')); i < order.length; i++) {

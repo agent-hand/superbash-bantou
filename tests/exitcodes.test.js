@@ -27,6 +27,7 @@ const TOOLS_OF = {
   'release prepare-upload': [],
   'release submit': [],
   'release status': [],
+  'release prepare-download': [],
 };
 
 // 説明の文に出る道具の名前の語彙（これが文に出たら、その葉が使う道具でなければならない）。

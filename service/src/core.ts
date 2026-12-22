@@ -3,7 +3,7 @@
 
 import crypto from 'node:crypto';
 
-import { KINDS, hasHttpsUpload } from './config.ts';
+import { KINDS, hasHttpsUpload, resolveProject } from './config.ts';
 import { stamp } from './redact.ts';
 import { hashToken, newId } from './store.ts';
 
@@ -14,6 +14,8 @@ const RE = {
   commit: /^[0-9a-f]{40}$/,
   upload: /^upl_[0-9A-Za-z]{6,40}$/,
   job: /^job_[0-9A-Za-z]{6,40}$/,
+  // 成果物の名前は台帳の名前との完全一致でだけ使う（path には使わない）。
+  artifact: /^[^\/\\\0]{1,200}$/,
 };
 const MODES = ['verify', 'publish'];
 
@@ -23,12 +25,13 @@ const str = (v, re) => typeof v === 'string' && re.test(v);
 const INVALID = () => no('invalid-request', '要求の形が不正');
 
 export function createCore({ config, store, now = () => new Date(), wake = () => {} }) {
-  const projectOf = (id) => (Object.hasOwn(config.projects, id) ? config.projects[id] : null);
+  // 未登録の製品は、主体ごとの固定ポリシーで解く（署名の方式・identity は引数では受けない）。
+  const projectOf = (id, principal) => resolveProject(config, id, principal);
   const can = (principal, p, perm) => Object.hasOwn(p.grants, principal) && p.grants[principal].includes(perm);
 
   function prepareUpload(principal, a) {
     if (!str(a.project, RE.project) || !str(a.version, RE.version) || !KINDS.includes(a.kind) || !Number.isSafeInteger(a.bytes) || a.bytes <= 0 || !str(a.sha256, RE.sha256)) return INVALID();
-    const p = projectOf(a.project);
+    const p = projectOf(a.project, principal);
     if (!p) return no('project-unknown', '登録されていない製品');
     if (!can(principal, p, 'upload')) return no('forbidden', 'この製品へ送る権限が無い');
     if (!p.kinds.includes(a.kind)) return no('kind-not-allowed', 'この製品に登録されていない種類');
@@ -59,7 +62,7 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
     const hasCommit = a.commit !== undefined;
     if (!str(a.project, RE.project) || !str(a.version, RE.version) || !MODES.includes(a.mode) || hasUpload === hasCommit) return INVALID();
     if (hasUpload ? !str(a.upload_id, RE.upload) : !str(a.commit, RE.commit)) return INVALID();
-    const p = projectOf(a.project);
+    const p = projectOf(a.project, principal);
     if (!p) return no('project-unknown', '登録されていない製品');
     if (!can(principal, p, a.mode)) return no('forbidden', `この製品の ${a.mode} の権限が無い`);
     // 登録済みの Git の入力は、repo と許す ref の登録と照合の実行系が入るまで受け付けない。
@@ -67,6 +70,8 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
     const r = resolveUpload(principal, a);
     if (r.error) return r.error;
     const { input } = r;
+    // 未登録の製品は名前を主体ごとに分ける。同じ名前・同じ版・同じ入力でも、ほかの主体のジョブとは別の物として扱う（台帳の一意の鍵に主体を含める）。
+    if (p.unregistered) input.input_key = `${input.input_key}@${principal}`;
     if (!p.kinds.includes(input.kind)) return no('kind-not-allowed', 'この製品に登録されていない種類');
 
     const existing = store.findJob(a.project, a.version, a.mode, input.input_key);
@@ -83,7 +88,7 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
       return { ok: true, job_id: existing.id, state, deduplicated: true };
     }
     // 同じ版で入力が違う物。失敗して外へ出ていない物（公開の工程に入っていない failed）だけは、直した入力での出し直しを許す。
-    const conflict = store.jobsOfVersion(a.project, a.version).some((j) => j.input_key !== input.input_key && (j.state !== 'failed' || ['publishing', 'published'].includes(j.stage)));
+    const conflict = store.jobsOfVersion(a.project, a.version).some((j) => (!p.unregistered || j.principal === principal) && j.input_key !== input.input_key && (j.state !== 'failed' || ['publishing', 'published'].includes(j.stage)));
     if (conflict) return no('version-input-conflict', '同じ版で入力の hash が違う');
     if (a.mode === 'publish') {
       const verified = store.findJob(a.project, a.version, 'verify', input.input_key);
@@ -100,7 +105,7 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
     if (!str(a.job_id, RE.job)) return INVALID();
     const j = store.getJob(a.job_id);
     if (!j || j.principal !== principal) return no('job-not-found', '無い、またはほかの主体のジョブ');
-    const p = projectOf(j.project);
+    const p = projectOf(j.project, j.principal);
     const out = { ok: true, job_id: j.id, project: j.project, version: j.version, mode: j.mode, state: j.state };
     if (j.stage) out.stage = j.stage;
     if (j.state === 'failed') {
@@ -122,7 +127,29 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
     return out;
   }
 
-  const OPS = { 'prepare-upload': prepareUpload, submit, status };
+  /**
+   * 署名済み成果物の取得口を 1 つ発行する。succeeded のジョブの、台帳にある名前の物だけ。
+   * token は期限つき・1 回限り。同じジョブ・同じ名前で発行し直すと、古い未使用の token は無効になる。
+   */
+  function prepareDownload(principal, a) {
+    if (!str(a.job_id, RE.job) || (a.name !== undefined && !str(a.name, RE.artifact))) return INVALID();
+    const j = store.getJob(a.job_id);
+    if (!j || j.principal !== principal) return no('job-not-found', '無い、またはほかの主体のジョブ');
+    if (j.state !== 'succeeded') return no('job-not-succeeded', '完了（succeeded）したジョブの成果物だけ取得できる');
+    const arts = j.artifacts ?? [];
+    if (a.name === undefined && arts.length !== 1) return no('artifact-not-found', '成果物が 1 つでない時は name を渡す');
+    const art = a.name === undefined ? arts[0] : arts.find((x) => x.name === a.name);
+    if (!art) return no('artifact-not-found', 'このジョブに無い成果物');
+    if (!hasHttpsUpload(config)) return no('upload-endpoint-unavailable', 'HTTPS の受け渡し先が登録されていない');
+    const token = crypto.randomBytes(32).toString('base64url');
+    const id = newId('dl');
+    const expires_at = stamp(new Date(now().getTime() + config.upload.ttlSeconds * 1000));
+    store.createDownload({ id, principal, job_id: j.id, name: art.name, token_hash: hashToken(token), expires_at });
+    store.audit(principal, 'prepare-download', id, { job_id: j.id, name: art.name });
+    return { ok: true, download_id: id, expires_at, artifact: { name: art.name, sha256: art.sha256, bytes: art.bytes }, download: { method: 'GET', url: `${config.upload.publicBase}/d/${token}` } };
+  }
+
+  const OPS = { 'prepare-upload': prepareUpload, 'prepare-download': prepareDownload, submit, status };
 
   /** socket ごとの主体（未登録は null）と、1 行の要求から、1 つの応答を作る。 */
   function handle(principal, req) {

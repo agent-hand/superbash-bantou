@@ -13,6 +13,8 @@ const COMMIT_RE = /^[0-9a-f]{40}$/;
 const UPLOAD_RE = /^upl_[0-9A-Za-z]{6,40}$/;
 const JOB_RE = /^job_[0-9A-Za-z]{6,40}$/;
 const BYTES_RE = /^[1-9][0-9]{0,14}$/;
+// 成果物の名前。サービスは台帳の名前との完全一致でだけ使う（path には使わない）。
+const ARTIFACT_RE = /^[^\/\\\0]{1,200}$/;
 
 type Values = Record<string, unknown>;
 
@@ -54,6 +56,12 @@ export function checkSubmit(values: Values) {
   if (hasUpload === hasCommit) throw new UsageError('--upload-id か --commit のどちらか 1 つを渡す');
   if (hasUpload) out.upload_id = need(values, 'uploadId', '--upload-id', UPLOAD_RE, 'prepare-upload が返した ID');
   else out.commit = need(values, 'commit', '--commit', COMMIT_RE, 'hex 40 文字、小文字');
+  return out;
+}
+
+export function checkPrepareDownload(values: Values) {
+  const out: Record<string, unknown> = { job_id: need(values, 'jobId', '--job-id', JOB_RE, 'submit が返した ID') };
+  if (values.name !== undefined) out.name = need(values, 'name', '--name', ARTIFACT_RE, 'status の artifacts にある名前。/ と \\ は使えない');
   return out;
 }
 

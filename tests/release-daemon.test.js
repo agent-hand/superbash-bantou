@@ -437,3 +437,146 @@ test('受付: 期限切れの受付を閉じ、保管の期限を過ぎて使わ
     assert.equal(s.job_id, undefined);
   }, { clock });
 });
+
+function get(port, url) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: new URL(url).pathname }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on('error', (e) => resolve({ status: 0, error: e.code }));
+  });
+}
+
+test('取得: succeeded のジョブの台帳にある成果物だけを、期限つき・1 回限りの token で返す。別の主体・未完了・無い名前・再発行前の token・期限切れ・大きさの違いを拒否する', async () => {
+  const clock = { t: Date.parse('2026-01-01T00:00:00Z') };
+  const signed = Buffer.from('signed-artifact-bytes');
+  let dataDir;
+  let hold;
+  const gate = new Promise((r) => (hold = r));
+  const executors = fakes([], {
+    verifying: async (ctx) => {
+      await gate;
+      const out = path.join(dataDir, 'work', ctx.job.id, 'out');
+      fs.mkdirSync(out, { recursive: true });
+      fs.writeFileSync(path.join(out, 'out.zip'), signed);
+      return { signing: { verified: true }, artifacts: [{ name: 'out.zip', sha256: sha(signed), bytes: signed.length }] };
+    },
+  });
+  await withSvc(async (svc, { config }) => {
+    dataDir = config.dataDir;
+    const body = Buffer.from('synthetic-archive-dl');
+    const id = await upload(svc, 'alice', body);
+    const s = call(svc, 'alice', 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', upload_id: id });
+    assert.equal(s.ok, true, JSON.stringify(s));
+    // 完了の前は取得口を出さない
+    assert.equal(call(svc, 'alice', 'prepare-download', { job_id: s.job_id }).error_code, 'job-not-succeeded');
+    hold();
+    await svc.runner.idle();
+    assert.equal(call(svc, 'alice', 'status', { job_id: s.job_id }).state, 'succeeded');
+
+    // 別の主体・無い名前・path の形の名前
+    assert.equal(call(svc, 'bob', 'prepare-download', { job_id: s.job_id }).error_code, 'job-not-found');
+    assert.equal(call(svc, 'alice', 'prepare-download', { job_id: s.job_id, name: 'nope.zip' }).error_code, 'artifact-not-found');
+    assert.equal(call(svc, 'alice', 'prepare-download', { job_id: s.job_id, name: '../out.zip' }).ok, false);
+    assert.equal(call(svc, 'alice', 'prepare-download', { job_id: 'job_000000000000' }).error_code, 'job-not-found');
+
+    const d1 = call(svc, 'alice', 'prepare-download', { job_id: s.job_id });
+    assert.equal(d1.ok, true, JSON.stringify(d1));
+    assert.equal(d1.download.method, 'GET');
+    assert.ok(d1.download.url.startsWith('https://upload.example.invalid/d/'));
+    assert.deepEqual(d1.artifact, { name: 'out.zip', sha256: sha(signed), bytes: signed.length });
+    // 取得口へは書けない
+    assert.equal((await put(svc.uploadPort, d1.download.url, body)).status, 405);
+    // 発行し直すと古い token は使えない
+    const d2 = call(svc, 'alice', 'prepare-download', { job_id: s.job_id, name: 'out.zip' });
+    assert.equal(d2.ok, true);
+    assert.equal((await get(svc.uploadPort, d1.download.url)).status, 409);
+    const got = await get(svc.uploadPort, d2.download.url);
+    assert.equal(got.status, 200);
+    assert.deepEqual(got.body, signed);
+    assert.equal(got.headers['x-content-sha256'], sha(signed));
+    // 1 回だけ
+    assert.equal((await get(svc.uploadPort, d2.download.url)).status, 409);
+    // 知らない token
+    assert.equal((await get(svc.uploadPort, 'https://upload.example.invalid/d/' + crypto.randomBytes(32).toString('base64url'))).status, 404);
+    // 期限切れ
+    const d3 = call(svc, 'alice', 'prepare-download', { job_id: s.job_id });
+    clock.t += 601 * 1000;
+    assert.equal((await get(svc.uploadPort, d3.download.url)).status, 410);
+    assert.equal((await get(svc.uploadPort, d3.download.url)).status, 409);
+    // 台帳と大きさが違う物は返さない
+    const d4 = call(svc, 'alice', 'prepare-download', { job_id: s.job_id });
+    fs.writeFileSync(path.join(dataDir, 'work', s.job_id, 'out', 'out.zip'), Buffer.from('tampered'));
+    assert.equal((await get(svc.uploadPort, d4.download.url)).status, 404);
+    // token の生の値は台帳にも監査にも無い。監査には発行と受け渡しが残る
+    const rows = JSON.stringify([svc.store.downloadsIn('used'), svc.store.downloadsIn('pending'), svc.store.downloadsIn('revoked'), svc.store.downloadsIn('expired'), svc.store.auditRows()]);
+    for (const d of [d1, d2, d3, d4]) assert.equal(rows.includes(new URL(d.download.url).pathname.slice(3)), false);
+    const ops = svc.store.auditRows().map((r) => r.op);
+    for (const op of ['prepare-download', 'download-served', 'download-expired']) assert.ok(ops.includes(op), op);
+  }, { executors, clock });
+});
+
+test('未登録の製品: 主体ごとの固定の署名ポリシーで受け、方式・identity は引数で変えられない。ポリシーの無い主体・publish・登録済み製品の権限なしは拒否', async () => {
+  const seen = [];
+  const policy = { kinds: ['app-archive', 'cli-archive'], maxBytes: 1 << 20, signing: { method: 'adhoc' } };
+  const policies = { alice: policy, bob: policy };
+  const signing = async (ctx) => {
+    seen.push([ctx.job.principal, ctx.project.signing.method, ctx.project.unregistered === true]);
+    return { signing: { method: ctx.project.signing.method, verified: false } };
+  };
+  await withSvc(async (svc) => {
+    const body = Buffer.from('synthetic-unregistered-1');
+    const args = { project: 'never-registered', version: '0.1.0' };
+    const forged = { signing: { method: 'developer-id', certSha1: 'A'.repeat(40) }, identity: 'Developer ID Application: X', method: 'developer-id' };
+    // ポリシーの無い主体は、未登録の製品を使えない
+    assert.equal(prepare(svc, 'carol', body, args).error_code, 'project-unknown');
+    // 登録済みの製品は grants だけで決まる（ポリシーへ落とさない）
+    assert.equal(prepare(svc, 'bob', body, { project: 'hidden', kind: 'cli-archive' }).error_code, 'forbidden');
+    // ポリシーに無い種類・上限超過
+    assert.equal(prepare(svc, 'alice', body, { ...args, kind: 'source-archive' }).error_code, 'kind-not-allowed');
+    assert.equal(prepare(svc, 'alice', body, { ...args, bytes: (1 << 20) + 1 }).error_code, 'upload-too-large');
+
+    const id = await upload(svc, 'alice', body, { ...args, ...forged });
+    const s = call(svc, 'alice', 'submit', { ...args, mode: 'verify', upload_id: id, ...forged });
+    assert.equal(s.ok, true, JSON.stringify(s));
+    await svc.runner.idle();
+    const st = call(svc, 'alice', 'status', { job_id: s.job_id });
+    assert.equal(st.state, 'succeeded', JSON.stringify(st));
+    assert.equal(st.signing.method, 'adhoc');
+    assert.equal(st.distribution, undefined);
+    assert.deepEqual(seen, [['alice', 'adhoc', true]]);
+    // 未登録の製品は公開できない（配布は呼び出し元）
+    assert.equal(call(svc, 'alice', 'submit', { ...args, mode: 'publish', upload_id: id }).error_code, 'forbidden');
+    // ほかの主体は、照会も取得もできない
+    assert.equal(call(svc, 'bob', 'status', { job_id: s.job_id }).error_code, 'job-not-found');
+    assert.equal(call(svc, 'bob', 'prepare-download', { job_id: s.job_id }).error_code, 'job-not-found');
+    assert.equal(call(svc, 'bob', 'submit', { ...args, mode: 'verify', upload_id: id }).error_code, 'upload-not-found');
+    // 同じ名前・同じ版でも、主体が違えば互いに妨げない。同じ主体の別の入力は拒否のまま
+    const body2 = Buffer.from('synthetic-unregistered-2');
+    const id2 = await upload(svc, 'bob', body2, args);
+    const s2 = call(svc, 'bob', 'submit', { ...args, mode: 'verify', upload_id: id2 });
+    assert.equal(s2.ok, true, JSON.stringify(s2));
+    await svc.runner.idle();
+    assert.equal(call(svc, 'bob', 'status', { job_id: s2.job_id }).state, 'succeeded');
+    const id3 = await upload(svc, 'alice', body2, args);
+    assert.equal(call(svc, 'alice', 'submit', { ...args, mode: 'verify', upload_id: id3 }).error_code, 'version-input-conflict');
+    // 取得は、自分のジョブだけ
+    assert.equal(call(svc, 'alice', 'prepare-download', { job_id: s.job_id }).ok, true);
+    assert.equal(call(svc, 'alice', 'prepare-download', { job_id: s2.job_id }).error_code, 'job-not-found');
+  }, { executors: fakes([], { signing }), over: { policies } });
+
+  // 設定: ポリシーには権限・配布・updater を書けない。主体の名前も検査する
+  for (const bad of [
+    { 'Bad Name': policy },
+    { alice: { ...policy, grants: { alice: ['publish'] } } },
+    { alice: { ...policy, distribution: { visibility: 'public', returnUrls: true } } },
+    { alice: { kinds: ['app-archive'], maxBytes: 1, signing: { method: 'adhoc' }, output: { format: 'dmg', updater: {} } } },
+    { alice: { ...policy, signing: { method: 'none' } } },
+    { alice: 1 },
+  ]) {
+    assert.throws(() => makeConfig('/tmp/rsv-none', { policies: bad }), /管理設定が不正/, JSON.stringify(bad));
+  }
+  assert.deepEqual(makeConfig('/tmp/rsv-none').policies, {});
+});

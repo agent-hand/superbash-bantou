@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, principal TEXT, op TEXT NOT NULL, subject TEXT, detail TEXT
 );
+CREATE TABLE IF NOT EXISTS downloads (
+  id TEXT PRIMARY KEY, principal TEXT NOT NULL, job_id TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT
+);
 `;
 
 const JSON_COLS = ['blocker', 'signing', 'artifacts', 'distribution'];
@@ -79,6 +83,19 @@ export function openStore(file, { now = () => new Date() } = {}) {
     uploadsIn: (state) => db.prepare('SELECT * FROM uploads WHERE state = ?').all(state).map(plain),
     /** その受付を入力にした、まだ終わっていないジョブの数。 */
     liveJobsOfUpload: (id) => Number(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE upload_id = ? AND state NOT IN ('succeeded', 'failed')").get(id).n),
+
+    /** 取得の token を作る。同じジョブ・同じ名前の未使用の物は、先に無効にする（再発行で古い token は使えない）。 */
+    createDownload(d) {
+      db.prepare("UPDATE downloads SET state = 'revoked' WHERE job_id = ? AND name = ? AND state = 'pending'").run(d.job_id, d.name);
+      db.prepare('INSERT INTO downloads (id, principal, job_id, name, token_hash, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(d.id, d.principal, d.job_id, d.name, d.token_hash, 'pending', iso(), d.expires_at);
+    },
+    downloadByTokenHash: (h) => plain(db.prepare('SELECT * FROM downloads WHERE token_hash = ?').get(h)),
+    /** 1 回だけの読み出し: pending の物だけを used にする。取れたら true。 */
+    claimDownload: (id) => db.prepare("UPDATE downloads SET state = 'used', used_at = ? WHERE id = ? AND state = 'pending'").run(iso(), id).changes === 1,
+    setDownloadState(id, state) {
+      db.prepare('UPDATE downloads SET state = ? WHERE id = ?').run(state, id);
+    },
+    downloadsIn: (state) => db.prepare('SELECT * FROM downloads WHERE state = ?').all(state).map(plain),
 
     insertJob(j) {
       const t = iso();

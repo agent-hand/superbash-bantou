@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// node_modules/citty/dist/_chunks/libs/scule.mjs
+// ../../../superbash-bantou/node_modules/citty/dist/_chunks/libs/scule.mjs
 var NUMBER_CHAR_RE = /\d/;
 var STR_SPLITTERS = [
   "-",
@@ -66,7 +66,7 @@ function kebabCase(str, joiner) {
   return str ? (Array.isArray(str) ? str : splitByCase(str)).map((p) => p.toLowerCase()).join(joiner ?? "-") : "";
 }
 
-// node_modules/citty/dist/index.mjs
+// ../../../superbash-bantou/node_modules/citty/dist/index.mjs
 import { parseArgs as parseArgs$1 } from "node:util";
 function toArray(val) {
   if (Array.isArray(val)) return val;
@@ -83,7 +83,7 @@ var CLIError = class extends Error {
     this.code = code;
   }
 };
-function parseRawArgs(args4 = [], opts = {}) {
+function parseRawArgs(args5 = [], opts = {}) {
   const booleans = new Set(opts.boolean || []);
   const strings = new Set(opts.string || []);
   const aliasMap = opts.alias || {};
@@ -128,10 +128,10 @@ function parseRawArgs(args4 = [], opts = {}) {
   for (const [alias, main2] of aliasToMain.entries()) if (alias.length === 1 && options[main2] && !options[main2].short) options[main2].short = alias;
   const processedArgs = [];
   const negatedFlags = {};
-  for (let i = 0; i < args4.length; i++) {
-    const arg = args4[i];
+  for (let i = 0; i < args5.length; i++) {
+    const arg = args5[i];
     if (arg === "--") {
-      processedArgs.push(...args4.slice(i));
+      processedArgs.push(...args5.slice(i));
       break;
     }
     if (arg.startsWith("--no-")) {
@@ -190,8 +190,8 @@ function parseArgs(rawArgs, argsDef) {
     alias: {},
     default: {}
   };
-  const args4 = resolveArgs(argsDef);
-  for (const arg of args4) {
+  const args5 = resolveArgs(argsDef);
+  for (const arg of args5) {
     if (arg.type === "positional") continue;
     if (arg.type === "string" || arg.type === "enum") parseOptions.string.push(arg.name);
     else if (arg.type === "boolean") parseOptions.boolean.push(arg.name);
@@ -211,7 +211,7 @@ function parseArgs(rawArgs, argsDef) {
   const parsedArgsProxy = new Proxy(parsed, { get(target, prop) {
     return target[prop] ?? target[camelCase(prop)] ?? target[kebabCase(prop)];
   } });
-  for (const [, arg] of args4.entries()) if (arg.type === "positional") {
+  for (const [, arg] of args5.entries()) if (arg.type === "positional") {
     const nextPositionalArgument = positionalArguments.shift();
     if (nextPositionalArgument !== void 0) parsedArgsProxy[arg.name] = nextPositionalArgument;
     else if (arg.default === void 0 && arg.required !== false) throw new CLIError(`Missing required positional argument: ${arg.name.toUpperCase()}`, "EARG");
@@ -224,13 +224,13 @@ function parseArgs(rawArgs, argsDef) {
   return parsedArgsProxy;
 }
 function resolveArgs(argsDef) {
-  const args4 = [];
-  for (const [name, argDef] of Object.entries(argsDef || {})) args4.push({
+  const args5 = [];
+  for (const [name, argDef] of Object.entries(argsDef || {})) args5.push({
     ...argDef,
     name,
     alias: toArray(argDef.alias)
   });
-  return args4;
+  return args5;
 }
 async function resolvePlugins(plugins) {
   return Promise.all(plugins.map((p) => resolveValue(p)));
@@ -346,10 +346,10 @@ var UsageError = class extends Error {
 var isNegated = (def) => def.type === "boolean" && def.default === true;
 var kebab = (key) => key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
 var manifestKey = (key, def) => isNegated(def) ? "no" + key[0].toUpperCase() + key.slice(1) : key;
-function normalizeArgv(args4, rest) {
+function normalizeArgv(args5, rest) {
   const flags = /* @__PURE__ */ new Map();
   const positionals = [];
-  for (const [key, def] of Object.entries(args4 ?? {})) {
+  for (const [key, def] of Object.entries(args5 ?? {})) {
     if (def.type === "positional") {
       positionals.push({ name: key, required: def.required === true });
     } else {
@@ -401,14 +401,14 @@ function findLeaf(main2, argv, helpHint) {
   }
   return { names: argv.slice(0, i), cmd: node, rest: argv.slice(i) };
 }
-function valuesOf(defs, args4) {
+function valuesOf(defs, args5) {
   const values = {};
   for (const [key, def] of Object.entries(defs ?? {})) {
     const k = manifestKey(key, def);
     if (def.type === "boolean") {
-      values[k] = isNegated(def) ? args4[key] === false : Boolean(args4[key]);
-    } else if (args4[key] !== void 0) {
-      values[k] = args4[key];
+      values[k] = isNegated(def) ? args5[key] === false : Boolean(args5[key]);
+    } else if (args5[key] !== void 0) {
+      values[k] = args5[key];
     }
   }
   return values;
@@ -533,14 +533,14 @@ function exchange(socketPath, request) {
     socket.on("end", () => finish(reject, new Error("\u5FDC\u7B54\u306E\u524D\u306B\u63A5\u7D9A\u304C\u5207\u308C\u305F")));
   });
 }
-async function call(op, args4, { env = process.env } = {}) {
+async function call(op, args5, { env = process.env } = {}) {
   const socketPath = env[SOCKET_ENV];
   let reply;
   if (!socketPath || !path2.isAbsolute(socketPath)) {
     reply = unavailable(`\u5165\u53E3\u306E\u8A2D\u5B9A\u306B ${SOCKET_ENV}\uFF08\u7D76\u5BFE path\uFF09\u304C\u7121\u3044`);
   } else {
     try {
-      reply = await exchange(socketPath, { v: PROTOCOL, op, args: args4 });
+      reply = await exchange(socketPath, { v: PROTOCOL, op, args: args5 });
     } catch (e) {
       reply = unavailable(String(e?.message ?? e));
     }
@@ -566,6 +566,7 @@ var COMMIT_RE = /^[0-9a-f]{40}$/;
 var UPLOAD_RE = /^upl_[0-9A-Za-z]{6,40}$/;
 var JOB_RE = /^job_[0-9A-Za-z]{6,40}$/;
 var BYTES_RE = /^[1-9][0-9]{0,14}$/;
+var ARTIFACT_RE = /^[^\/\\\0]{1,200}$/;
 function need(values, key, flag, re, what) {
   const v = values[key];
   if (typeof v !== "string" || v === "") throw new UsageError(`${flag} \u304C\u7121\u3044`);
@@ -602,13 +603,31 @@ function checkSubmit(values) {
   else out.commit = need(values, "commit", "--commit", COMMIT_RE, "hex 40 \u6587\u5B57\u3001\u5C0F\u6587\u5B57");
   return out;
 }
+function checkPrepareDownload(values) {
+  const out = { job_id: need(values, "jobId", "--job-id", JOB_RE, "submit \u304C\u8FD4\u3057\u305F ID") };
+  if (values.name !== void 0) out.name = need(values, "name", "--name", ARTIFACT_RE, "status \u306E artifacts \u306B\u3042\u308B\u540D\u524D\u3002/ \u3068 \\ \u306F\u4F7F\u3048\u306A\u3044");
+  return out;
+}
 function checkStatus(values) {
   return { job_id: need(values, "jobId", "--job-id", JOB_RE, "submit \u304C\u8FD4\u3057\u305F ID") };
 }
 
-// tools/release/src/command/prepare-upload.ts
+// tools/release/src/command/prepare-download.ts
 var args = {
-  project: { type: "string", description: "\u767B\u9332\u6E08\u307F\u306E\u88FD\u54C1\u306E ID\uFF08\u82F1\u5C0F\u6587\u5B57\u30FB\u6570\u5B57\u30FB-\uFF09\u3002\u5FC5\u9808" },
+  jobId: { type: "string", description: "release submit \u304C\u8FD4\u3057\u305F job_id\u3002\u5FC5\u9808" },
+  name: { type: "string", description: "release status \u306E artifacts \u306B\u3042\u308B\u6210\u679C\u7269\u306E\u540D\u524D\u3002\u6210\u679C\u7269\u304C 1 \u3064\u306E\u6642\u306F\u7701\u3051\u308B" }
+};
+var prepareDownload = defineCommand({
+  meta: { name: "prepare-download", description: "\u7F72\u540D\u6E08\u307F\u6210\u679C\u7269\u306E\u53D6\u5F97\u53E3\u3092 1 \u3064\u767A\u884C\u3059\u308B\u3002\u5B8C\u4E86\uFF08succeeded\uFF09\u3057\u305F\u81EA\u5206\u306E\u30B8\u30E7\u30D6\u306E\u3001release status \u306E artifacts \u306B\u3042\u308B\u7269\u3060\u3051\u3002\u8FD4\u308B download \u306E method\u30FBurl \u306E\u3068\u304A\u308A\u306B\u3001\u547C\u3076\u5074\u304C HTTP \u3067 1 \u56DE\u3060\u3051\u53D6\u5F97\u3057\u3001\u53D6\u5F97\u3057\u305F file \u306E\u5927\u304D\u3055\u3068 SHA-256 \u3092\u3001\u8FD4\u3063\u305F artifact \u306E bytes\u30FBsha256 \u3068\u7167\u5408\u3059\u308B\uFF08\u5408\u308F\u306A\u3044\u7269\u306F\u4F7F\u308F\u306A\u3044\uFF09\u3002url \u306F\u671F\u9650\u3064\u304D\u30FB1 \u56DE\u9650\u308A\u306E\u79D8\u5BC6\u3067\u3001\u4F1A\u8A71\u30FB\u5831\u544A\u30FBIssue \u306B\u8EE2\u8F09\u3057\u306A\u3044\u3002\u8EE2\u9001\u304C\u9014\u4E2D\u3067\u5207\u308C\u305F\u6642\u30FB\u671F\u9650\u304C\u5207\u308C\u305F\u6642\u306F\u3001\u3053\u306E command \u3092\u547C\u3073\u76F4\u3057\u3066\u65B0\u3057\u3044 url \u3092\u5F97\u308B\uFF08\u53E4\u3044 url \u306F\u4F7F\u3048\u306A\u304F\u306A\u308B\uFF09\u3002MCP \u306E\u5F15\u6570\u3084\u51FA\u529B\u306B file \u306E\u4E2D\u8EAB\u306F\u8F09\u305B\u306A\u3044\u3002\u307B\u304B\u306E\u4E3B\u4F53\u306E\u30B8\u30E7\u30D6\u306E\u6210\u679C\u7269\u306F\u53D6\u5F97\u3067\u304D\u306A\u3044\u3002" },
+  args,
+  async run({ args: parsed }) {
+    process.exitCode = await call("prepare-download", checkPrepareDownload(valuesOf(args, parsed)));
+  }
+});
+
+// tools/release/src/command/prepare-upload.ts
+var args2 = {
+  project: { type: "string", description: "\u88FD\u54C1\u306E ID\uFF08\u82F1\u5C0F\u6587\u5B57\u30FB\u6570\u5B57\u30FB-\uFF09\u3002\u672A\u767B\u9332\u306E\u88FD\u54C1\u306F\u3001\u5165\u53E3\u306E\u4E3B\u4F53\u306E\u56FA\u5B9A\u306E\u7F72\u540D\u30DD\u30EA\u30B7\u30FC\u304C\u3042\u308B\u6642\u3060\u3051\u53D7\u3051\u308B\uFF08verify \u3060\u3051\uFF09\u3002\u5FC5\u9808" },
   version: { type: "string", description: "\u88FD\u54C1\u306E\u7248\uFF08\u82F1\u6570\u5B57\u3068 . + -\u3001\u5148\u982D\u306F\u82F1\u6570\u5B57\uFF09\u3002\u5FC5\u9808" },
   kind: { type: "string", description: "app-archive\u30FBcli-archive\u30FBsource-archive \u306E\u3069\u308C\u304B\u3002\u5FC5\u9808" },
   bytes: { type: "string", description: "\u9001\u308B file \u306E\u5927\u304D\u3055\uFF08byte\u3002\u6B63\u306E\u6574\u6570\uFF09\u3002\u5FC5\u9808" },
@@ -616,15 +635,15 @@ var args = {
 };
 var prepareUpload = defineCommand({
   meta: { name: "prepare-upload", description: "Git \u306A\u3057\u306E\u5165\u529B\uFF08\u6210\u679C\u7269\u30FBsource \u306E archive\uFF09\u306E\u53D7\u3051\u6E21\u3057\u53E3\u3092 1 \u3064\u767A\u884C\u3059\u308B\u3002\u8FD4\u308B upload \u306E method\u30FBurl\u30FBheaders \u306E\u3068\u304A\u308A\u306B\u3001\u547C\u3076\u5074\u304C file \u3092 HTTP \u3067 1 \u56DE\u3060\u3051\u9001\u308B\uFF08MCP \u306E\u5F15\u6570\u3084\u51FA\u529B\u306B file \u306E\u4E2D\u8EAB\u3092\u8F09\u305B\u306A\u3044\uFF09\u3002url \u306F\u671F\u9650\u3064\u304D\u30FB\u66F8\u304D\u8FBC\u307F\u5C02\u7528\u306E\u79D8\u5BC6\u3067\u3001\u4F1A\u8A71\u30FB\u5831\u544A\u30FBIssue \u306B\u8EE2\u8F09\u3057\u306A\u3044\u3002\u30B5\u30FC\u30D3\u30B9\u306F\u53D7\u3051\u305F\u7269\u306E\u5927\u304D\u3055\u3068 SHA-256 \u3092\u8A08\u7B97\u3057\u76F4\u3057\u3001\u5BA3\u8A00\u3068\u5408\u3063\u305F\u6642\u3060\u3051 upload_id \u3092\u78BA\u5B9A\u3059\u308B\u3002\u305D\u306E\u5F8C release submit \u306E uploadId \u306B upload_id \u3092\u6E21\u3059\u3002" },
-  args,
+  args: args2,
   async run({ args: parsed }) {
-    process.exitCode = await call("prepare-upload", checkPrepareUpload(valuesOf(args, parsed)));
+    process.exitCode = await call("prepare-upload", checkPrepareUpload(valuesOf(args2, parsed)));
   }
 });
 
 // tools/release/src/command/submit.ts
-var args2 = {
-  project: { type: "string", description: "\u767B\u9332\u6E08\u307F\u306E\u88FD\u54C1\u306E ID\uFF08\u82F1\u5C0F\u6587\u5B57\u30FB\u6570\u5B57\u30FB-\uFF09\u3002\u5FC5\u9808" },
+var args3 = {
+  project: { type: "string", description: "\u88FD\u54C1\u306E ID\uFF08\u82F1\u5C0F\u6587\u5B57\u30FB\u6570\u5B57\u30FB-\uFF09\u3002\u672A\u767B\u9332\u306E\u88FD\u54C1\u306F\u3001\u5165\u53E3\u306E\u4E3B\u4F53\u306E\u56FA\u5B9A\u306E\u7F72\u540D\u30DD\u30EA\u30B7\u30FC\u304C\u3042\u308B\u6642\u3060\u3051\u53D7\u3051\u308B\uFF08verify \u3060\u3051\uFF09\u3002\u5FC5\u9808" },
   version: { type: "string", description: "\u88FD\u54C1\u306E\u7248\uFF08\u82F1\u6570\u5B57\u3068 . + -\u3001\u5148\u982D\u306F\u82F1\u6570\u5B57\uFF09\u3002\u5FC5\u9808" },
   mode: { type: "string", description: "verify\uFF08\u7F72\u540D\u3068\u691C\u8A3C\u307E\u3067\uFF09\u304B publish\uFF08\u767B\u9332\u6E08\u307F\u306E\u914D\u5E03\u5148\u3078\u51FA\u3059\uFF09\u3002\u5FC5\u9808" },
   uploadId: { type: "string", description: "release prepare-upload \u304C\u8FD4\u3057\u3001\u9001\u4FE1\u3067\u78BA\u5B9A\u3057\u305F upload_id\u3002commit \u3068\u3069\u3061\u3089\u304B 1 \u3064" },
@@ -632,21 +651,21 @@ var args2 = {
 };
 var submit = defineCommand({
   meta: { name: "submit", description: "\u30EA\u30EA\u30FC\u30B9\u306E\u30B8\u30E7\u30D6\u3092\u53D7\u3051\u4ED8\u3051\u3066\u3001\u3059\u3050\u8FD4\u308B\uFF08\u7F72\u540D\u30FB\u516C\u958B\u306E\u5B8C\u4E86\u306F\u5F85\u305F\u306A\u3044\uFF09\u3002mode \u306F verify\uFF08\u7F72\u540D\u3068\u691C\u8A3C\u307E\u3067\u3002\u5916\u3078\u51FA\u3055\u306A\u3044\uFF09\u304B publish\uFF08\u767B\u9332\u6E08\u307F\u306E\u914D\u5E03\u5148\u3078\u51FA\u3059\u3002\u5B9F\u969B\u306B\u516C\u958B\u3055\u308C\u308B\uFF09\u3002\u5165\u529B\u306F uploadId\uFF08release prepare-upload \u3067\u78BA\u5B9A\u3057\u305F\u53D7\u4ED8\uFF09\u304B commit\uFF08\u767B\u9332\u6E08\u307F\u306E repo \u306E\u5B8C\u5168\u306A commit ID\uFF09\u306E\u3069\u3061\u3089\u304B 1 \u3064\u3002\u540C\u3058\u88FD\u54C1\u30FB\u7248\u30FBmode\u30FB\u5165\u529B\u306E\u518D\u547C\u3073\u51FA\u3057\u306F\u540C\u3058 job_id \u3092\u8FD4\u3057\u3001\u5931\u6557\u3057\u305F\u30B8\u30E7\u30D6\u306A\u3089\u6E08\u3093\u3067\u3044\u306A\u3044\u5DE5\u7A0B\u3060\u3051\u3092\u7D9A\u3051\u308B\uFF08\u4E8C\u91CD\u306B\u516C\u958B\u3057\u306A\u3044\uFF09\u3002publish \u306F\u540C\u3058\u5165\u529B\u306E verify \u306E\u5408\u683C\u3068\u516C\u958B\u306E\u6A29\u9650\u304C\u8981\u308B\u3002\u53D7\u4ED8\u306E\u6210\u529F\u306F\u7F72\u540D\u30FB\u516C\u958B\u306E\u6210\u529F\u3067\u306F\u306A\u3044\u3002\u7D50\u679C\u306F release status \u3067\u8AAD\u3080\u3002" },
-  args: args2,
+  args: args3,
   async run({ args: parsed }) {
-    process.exitCode = await call("submit", checkSubmit(valuesOf(args2, parsed)));
+    process.exitCode = await call("submit", checkSubmit(valuesOf(args3, parsed)));
   }
 });
 
 // tools/release/src/command/status.ts
-var args3 = {
+var args4 = {
   jobId: { type: "string", description: "release submit \u304C\u8FD4\u3057\u305F job_id\u3002\u5FC5\u9808" }
 };
 var status = defineCommand({
   meta: { name: "status", description: "\u30B8\u30E7\u30D6\u306E\u72B6\u614B\u3092\u8AAD\u3080\u3002state \u306F queued\u30FBvalidating\u30FBbuilding\u30FBsigning\u30FBverifying\u30FBpublishing\u30FBpublished\u30FBsucceeded\u30FBfailed\u3002succeeded \u3060\u3051\u304C\u5B8C\u4E86\uFF08publish \u3067\u306F Cask \u306E\u53CD\u6620\u3068\u516C\u958B\u7269\u306E\u53D6\u308A\u76F4\u3057\u306E\u7167\u5408\u307E\u3067\u6E08\u3093\u3060\u6642\uFF09\u3002failed \u306E\u6642\u306F stage\u30FBerror_code\u30FBblocker\uFF08\u6B62\u307E\u3063\u305F\u5DE5\u7A0B\u3068\u3001\u518D\u958B\u3067\u304D\u308B\u304B\uFF09\u3092\u898B\u3066\u3001\u76F4\u3057\u3066\u304B\u3089\u540C\u3058 release submit \u3092\u547C\u3073\u76F4\u3059\u3002\u6A5F\u68B0\u306F error_code \u3092\u8AAD\u3080\uFF08error \u306F\u4F0F\u305B\u5B57\u6E08\u307F\u306E 1 \u884C\uFF09\u3002\u307B\u304B\u306E\u4E3B\u4F53\u306E\u30B8\u30E7\u30D6\u306F\u898B\u3048\u306A\u3044\u3002" },
-  args: args3,
+  args: args4,
   async run({ args: parsed }) {
-    process.exitCode = await call("status", checkStatus(valuesOf(args3, parsed)));
+    process.exitCode = await call("status", checkStatus(valuesOf(args4, parsed)));
   }
 });
 
@@ -657,7 +676,7 @@ var main = defineCommand({
     version: "0.9.0",
     description: "\u8A8D\u53EF\u6E08\u307F\u306E\u30EA\u30EA\u30FC\u30B9\u306E\u53D7\u4ED8\u3068\u7167\u4F1A\u306E\u7A93\u53E3\u3002\u5E38\u99D0\u30B5\u30FC\u30D3\u30B9\u3078\u983C\u3080\u3060\u3051\u3067\u3001\u3053\u306E command \u81EA\u8EAB\u306F build\u30FB\u7F72\u540D\u30FB\u516C\u958B\u3092\u3057\u306A\u3044\u3002\u7F72\u540D\u65B9\u5F0F\u30FBentitlements\u30FB\u914D\u5E03\u5148\u306F\u88FD\u54C1\u306E\u767B\u9332\u3067\u6C7A\u307E\u308A\u3001\u5F15\u6570\u3067\u306F\u53D7\u3051\u306A\u3044\u3002\u9375\u30FB\u516C\u958B\u306E\u8CC7\u683C\u30FB\u975E\u516C\u958B\u306E\u914D\u5E03\u5148\u306F\u51FA\u529B\u306B\u51FA\u3055\u306A\u3044\u3002"
   },
-  subCommands: { help, "prepare-upload": prepareUpload, submit, status }
+  subCommands: { help, "prepare-upload": prepareUpload, submit, status, "prepare-download": prepareDownload }
 });
 
 // tools/release/src/module.ts

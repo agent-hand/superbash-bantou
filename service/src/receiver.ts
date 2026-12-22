@@ -1,5 +1,6 @@
 // Git なしの入力の受け渡し口。発行した 1 回だけ PUT で受け、大きさと SHA-256 を計算し直す。
-// 合えば読み取り専用で保管して確定、違えば捨てる。読み出しの口は無い。
+// 合えば読み取り専用で保管して確定、違えば捨てる。入力を読み出す口は無い。
+// 署名済み成果物は、ジョブごとに発行した token で 1 回だけ GET できる（/d/<token>。場所は台帳の名前から決め、要求の path は使わない）。
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -13,6 +14,7 @@ import { stamp } from './redact.ts';
 import { hashToken } from './store.ts';
 
 const TOKEN_RE = /^\/u\/([A-Za-z0-9_-]{43})$/;
+const DL_RE = /^\/d\/([A-Za-z0-9_-]{43})$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 期限切れの受付を閉じ、保管の期限を過ぎて使われていない入力を消す。 */
@@ -45,12 +47,48 @@ export async function startReceiver({ config, store, now = () => new Date() }) {
     store.audit(u.principal, 'upload-rejected', u.id, { reason: 'interrupted' });
   }
 
+  /** 署名済み成果物の取得。未使用・期限内の token で 1 回だけ。succeeded のジョブの、台帳にある名前の物だけを返す。 */
+  async function serveDownload(req, res, token, send) {
+    if (req.method !== 'GET') return send(405);
+    const dl = store.downloadByTokenHash(hashToken(token));
+    if (!dl) return send(404);
+    if (dl.state !== 'pending') return send(409);
+    if (stamp(now()) >= dl.expires_at) {
+      store.setDownloadState(dl.id, 'expired');
+      store.audit(dl.principal, 'download-expired', dl.id);
+      return send(410);
+    }
+    const job = store.getJob(dl.job_id);
+    const art = job && job.state === 'succeeded' ? (job.artifacts ?? []).find((a) => a.name === dl.name) : null;
+    if (!art) return send(404);
+    const file = path.join(config.dataDir, 'work', job.id, 'out', path.basename(art.name));
+    let st;
+    try {
+      st = fs.lstatSync(file);
+    } catch {
+      return send(404);
+    }
+    if (!st.isFile() || st.size !== art.bytes) return send(404);
+    if (!store.claimDownload(dl.id)) return send(409);
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': st.size, 'X-Content-Sha256': art.sha256, Connection: 'close' });
+    try {
+      await pipeline(fs.createReadStream(file), res);
+      store.audit(dl.principal, 'download-served', dl.id, { job_id: job.id, name: art.name, bytes: st.size });
+    } catch {
+      // 途中で切れた物は使用済みのまま。取り直すには token を発行し直す。
+      store.audit(dl.principal, 'download-aborted', dl.id, { job_id: job.id, name: art.name });
+      res.destroy();
+    }
+  }
+
   async function handler(req, res) {
     const send = (status) => {
       if (res.headersSent || res.destroyed) return;
       res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' });
       res.end(JSON.stringify({ ok: status === 201 }) + '\n');
     };
+    const d = DL_RE.exec(req.url || '');
+    if (d) return serveDownload(req, res, d[1], send);
     const m = TOKEN_RE.exec(req.url || '');
     if (!m) return send(404);
     if (req.method !== 'PUT') return send(405);

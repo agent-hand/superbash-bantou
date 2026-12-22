@@ -71,11 +71,11 @@ async function withService(reply, fn) {
 
 const argvOf = (name, args) => buildArgv(findLeaf(manifest, 'release', name), args);
 
-test('release: 葉は 3 つで、製品・署名方式・配布先・path・URL を引数に持たない', () => {
+test('release: 葉は 4 つで、製品・署名方式・配布先・path・URL を引数に持たない', () => {
   const ls = leaves(manifest, 'release');
-  assert.deepEqual(ls.map((l) => l.name), ['release prepare-upload', 'release submit', 'release status']);
+  assert.deepEqual(ls.map((l) => l.name), ['release prepare-upload', 'release submit', 'release status', 'release prepare-download']);
   const keys = ls.flatMap((l) => Object.keys(l.node.spec.in.options));
-  assert.deepEqual([...new Set(keys)].sort(), ['bytes', 'commit', 'jobId', 'kind', 'mode', 'project', 'sha256', 'uploadId', 'version']);
+  assert.deepEqual([...new Set(keys)].sort(), ['bytes', 'commit', 'jobId', 'kind', 'mode', 'name', 'project', 'sha256', 'uploadId', 'version']);
   for (const l of ls) {
     assert.deepEqual(l.node.spec.in.positionals, []);
     assert.deepEqual(Object.keys(l.node.spec.out.exitCodes), ['0', '1', '2', '4']);
@@ -86,7 +86,7 @@ test('release: 葉は 3 つで、製品・署名方式・配布先・path・URL 
 
 test('release: 契約文書（docs/release-service.md）の呼び出し例は manifest の引数で組め、種類・mode・葉が文書にある', () => {
   const examples = DOC.split('\n').filter((line) => line.startsWith('{"name": "release '));
-  assert.equal(examples.length, 3);
+  assert.equal(examples.length, 4);
   const { parse } = loadDef('release');
   for (const line of examples) {
     const { name, args } = JSON.parse(line);
@@ -118,6 +118,9 @@ test('release: 使い方の誤りは終了 2 で、サービスへは何も送�
       ['release submit', { ...base, mode: 'verify', uploadId: '/tmp/a.zip' }],
       ['release status', {}],
       ['release status', { jobId: 'upl_01JF3Z8K2M' }],
+      ['release prepare-download', {}],
+      ['release prepare-download', { jobId: 'upl_01JF3Z8K2M' }],
+      ['release prepare-download', { jobId: 'job_01JF3ZB7QH', name: 'a/b.zip' }],
     ];
     for (const [name, args] of bad) {
       const r = await run(argvOf(name, args), env);
@@ -136,6 +139,7 @@ test('release: 葉ごとに 1 行の JSON で要求し、応答をそのまま s
     'prepare-upload': { ok: true, upload_id: 'upl_01JF3Z8K2M', expires_at: '2026-12-22T03:10:00Z', upload: { method: 'PUT', url: 'x', headers: {} } },
     submit: { ok: true, job_id: 'job_01JF3ZB7QH', state: 'queued', deduplicated: false },
     status: { ok: true, job_id: 'job_01JF3ZB7QH', state: 'failed', error_code: 'cask-update-failed' },
+    'prepare-download': { ok: true, download_id: 'dl_01JF3ZD4TN', expires_at: '2026-12-22T03:40:00Z', artifact: { name: 'out.zip', sha256: SHA, bytes: 10 }, download: { method: 'GET', url: 'x' } },
   };
   await withService((req) => replies[req.op], async ({ env, seen, sock }) => {
     const calls = [
@@ -143,6 +147,8 @@ test('release: 葉ごとに 1 行の JSON で要求し、応答をそのまま s
       ['release submit', { project: 'binone', version: '1.4.0', mode: 'verify', uploadId: 'upl_01JF3Z8K2M' }, { project: 'binone', version: '1.4.0', mode: 'verify', upload_id: 'upl_01JF3Z8K2M' }],
       ['release submit', { project: 'binone', version: '1.4.0', mode: 'publish', commit: 'b'.repeat(40) }, { project: 'binone', version: '1.4.0', mode: 'publish', commit: 'b'.repeat(40) }],
       ['release status', { jobId: 'job_01JF3ZB7QH' }, { job_id: 'job_01JF3ZB7QH' }],
+      ['release prepare-download', { jobId: 'job_01JF3ZB7QH' }, { job_id: 'job_01JF3ZB7QH' }],
+      ['release prepare-download', { jobId: 'job_01JF3ZB7QH', name: 'out.zip' }, { job_id: 'job_01JF3ZB7QH', name: 'out.zip' }],
     ];
     for (const [name, args, sent] of calls) {
       const op = name.slice('release '.length);

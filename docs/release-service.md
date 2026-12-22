@@ -9,7 +9,7 @@
 | 層 | 持つ物 | 持たない物 |
 |---|---|---|
 | superbash 本体 | manifest の公開と `superbash-command` の実行 | 製品・署名・状態 DB・専用の MCP method |
-| この toolset の `release`（葉 3 つ） | 引数の検査と、常駐サービスへの受付・照会 | 鍵・公開の資格・製品ごとの分岐・build や署名の実行 |
+| この toolset の `release`（葉 4 つ） | 引数の検査と、常駐サービスへの受付・照会 | 鍵・公開の資格・製品ごとの分岐・build や署名の実行 |
 | 常駐サービス（この repo で保守） | 受付の保管、ジョブ台帳、署名・検証・公開の実行、監査の記録 | 製品の build・版・更新の規約 |
 | 署名用 Mac の管理設定（repo の外） | 製品の登録（成果物の種類・署名方式・配布先・主体の権限） | — |
 | 各製品の repo | build・版・Cask・更新の規約 | 署名鍵・公開の資格 |
@@ -37,7 +37,7 @@ Git なしの入力の受け渡し口を 1 つ発行する。
 
 | 引数 | 必須 | 値 |
 |---|---|---|
-| `project` | ○ | 登録済みの製品の ID（例 `bantou-desktop`・`jai-tui`・`binone`） |
+| `project` | ○ | 製品の ID（例 `bantou-desktop`・`jai-tui`・`binone`）。登録済みならその登録、未登録なら入口の主体の固定の署名ポリシー（5.1）で受ける |
 | `version` | ○ | 製品の版。`[0-9A-Za-z.+-]` だけ、先頭は英数字 |
 | `kind` | ○ | `app-archive`・`cli-archive`・`source-archive` |
 | `bytes` | ○ | 送る file の大きさ（正の整数） |
@@ -62,7 +62,7 @@ Git なしの入力の受け渡し口を 1 つ発行する。
 
 | 引数 | 必須 | 値 |
 |---|---|---|
-| `project` | ○ | 登録済みの製品の ID |
+| `project` | ○ | 製品の ID（`prepare-upload` と同じ） |
 | `version` | ○ | 製品の版 |
 | `mode` | ○ | `verify`（署名と検証まで。端末の外へ出さない）・`publish`（登録済みの配布先へ出す） |
 | `uploadId` | どちらか 1 つ | 確定済みの受付の ID |
@@ -109,7 +109,29 @@ Git なしの入力の受け渡し口を 1 つ発行する。
 - `artifacts` の形（zip か dmg）と名前は、製品の登録（`output`）で決まり、要求からは受けない。省けば `<製品>-<版>-signed.zip`。dmg は作った後に検査し、mount した中身の署名を照合してから成果物にする。
 - ほかの主体のジョブは見えない（`job-not-found` と同じ応答）。
 
-### 3.4 終了 code
+### 3.4 `release prepare-download`
+
+署名済み成果物の取得口を 1 つ発行する。完了（`succeeded`）した自分のジョブの、`release status` の `artifacts` にある物だけ。
+
+| 引数 | 必須 | 意味 |
+| --- | --- | --- |
+| `jobId` | ○ | `release submit` が返した `job_id` |
+| `name` |  | `artifacts` にある成果物の名前。成果物が 1 つの時は省ける |
+
+```json
+{"name": "release prepare-download", "args": {"jobId": "job_01JF3ZB7QH", "name": "Binone-1.4.0-arm64.dmg"}}
+```
+
+```json
+{"ok": true, "download_id": "dl_01JF3ZD4TN", "expires_at": "2026-12-22T03:40:00Z", "artifact": {"name": "Binone-1.4.0-arm64.dmg", "sha256": "<hex64>", "bytes": 51820311}, "download": {"method": "GET", "url": "https://<upload-host>/d/<one-time-token>"}}
+```
+
+- `download.url` は期限つき・1 回だけ読める。会話や Issue に転載しない。
+- 取得した file の大きさと SHA-256 を、返った `artifact` の `bytes`・`sha256` と照合する。合わない物は使わない。
+- 転送が途中で切れた時・期限が切れた時は、呼び直して新しい url を得る。発行し直すと、同じ成果物の古い未使用の url は使えなくなる。
+- 返す場所は台帳の名前から決まる。要求の path は使わない。ほかの主体のジョブの成果物は取得できない（`job-not-found`）。
+
+### 3.5 終了 code
 
 | code | 意味 |
 |---|---|
@@ -166,6 +188,13 @@ MCP から入れられない物:
 | 配布先・channel・Cask の場所 | 製品の登録 |
 | 環境変数・資格情報・主体の名前 | 入口の起動設定とサービスの管理設定 |
 
+### 5.1 未登録の製品と、認証の無い入口
+
+- 管理設定の `policies.<主体>` に、未登録の製品に使う固定の署名ポリシー（`kinds`・`maxBytes`・`arch`・`signing`・`output`）を書ける。`projects` に無い製品 ID の要求は、その入口の主体にポリシーがある時だけ、そのポリシーで受ける。無ければ `project-unknown`。
+- 署名の方式と identity はポリシーだけで決まり、要求の引数では変えられない。権限は `upload` と `verify` だけで、`publish` は受けない（`grants`・`distribution`・`output.updater` はポリシーに書けない）。署名済みの物は `release prepare-download` で呼び出し元へ返し、配布は呼び出し元が行う。
+- 認証の無い入口（既存の LAN の入口など）に `release` を出した場合、その入口から届く者は全員が同じ 1 つの主体になる。サービスは利用者ごとの本人確認をしていない。個別のジョブと成果物の境界は、推測できない `job_id`・`upload_id` と、ジョブごとの期限つき・1 回限りの upload / download の token だけで持つ。無い ID・ほかのジョブの token・使用済みや期限切れの token は拒否する。
+- そのため、認証の無い入口は既存のネットワークの範囲の中だけに置き、外部へ公開しない。
+
 ## 6. `error_code`
 
 | error_code | 葉 | 意味 |
@@ -178,6 +207,8 @@ MCP から入れられない物:
 | `kind-not-allowed` | prepare-upload・submit | その製品に登録されていない種類 |
 | `upload-endpoint-unavailable` | prepare-upload | HTTPS の受け渡し先が登録されていない |
 | `upload-too-large` | prepare-upload | 製品の上限を超える |
+| `job-not-succeeded` | prepare-download | 完了（succeeded）していないジョブ |
+| `artifact-not-found` | prepare-download | そのジョブに無い成果物。成果物が 1 つでない時に `name` を省いた |
 | `upload-not-found` | submit | 無い・期限切れ・ほかの主体の `upload_id` |
 | `upload-incomplete` | submit | まだ確定していない |
 | `upload-mismatch` | submit | 製品・版・種類が受付と違う |

@@ -5,7 +5,7 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
-// node_modules/citty/dist/_chunks/libs/scule.mjs
+// ../../../superbash-bantou/node_modules/citty/dist/_chunks/libs/scule.mjs
 var NUMBER_CHAR_RE = /\d/;
 var STR_SPLITTERS = [
   "-",
@@ -71,7 +71,7 @@ function kebabCase(str, joiner) {
   return str ? (Array.isArray(str) ? str : splitByCase(str)).map((p) => p.toLowerCase()).join(joiner ?? "-") : "";
 }
 
-// node_modules/citty/dist/index.mjs
+// ../../../superbash-bantou/node_modules/citty/dist/index.mjs
 import { parseArgs as parseArgs$1 } from "node:util";
 function toArray(val) {
   if (Array.isArray(val)) return val;

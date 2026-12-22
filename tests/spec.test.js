@@ -87,6 +87,7 @@ test('toolconfig.json の tools と、入れ子の commands の木', () => {
       'release prepare-upload',
       'release submit',
       'release status',
+      'release prepare-download',
     ],
   );
   assert.ok(!/macbuild-|npm-publish|verdaccio|-create/.test(JSON.stringify(manifest.commands)));

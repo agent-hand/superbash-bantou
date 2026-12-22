@@ -4,7 +4,7 @@ import { call } from '../lib/client.ts';
 import { checkSubmit } from '../lib/validate.ts';
 
 export const args = {
-  project: { type: 'string', description: "登録済みの製品の ID（英小文字・数字・-）。必須" },
+  project: { type: 'string', description: "製品の ID（英小文字・数字・-）。未登録の製品は、入口の主体の固定の署名ポリシーがある時だけ受ける（verify だけ）。必須" },
   version: { type: 'string', description: "製品の版（英数字と . + -、先頭は英数字）。必須" },
   mode: { type: 'string', description: "verify（署名と検証まで）か publish（登録済みの配布先へ出す）。必須" },
   uploadId: { type: 'string', description: "release prepare-upload が返し、送信で確定した upload_id。commit とどちらか 1 つ" },

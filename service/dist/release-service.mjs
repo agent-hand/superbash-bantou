@@ -104,6 +104,19 @@ function normalizeProject(id, p) {
     distribution: { ...d, channel: typeof d.channel === "string" ? d.channel : "verification", visibility, returnUrls }
   };
 }
+function normalizePolicy(who, p) {
+  if (!PRINCIPAL_RE.test(who)) bad(`policies \u306E\u4E3B\u4F53 ${JSON.stringify(who)}`);
+  if (!isObj(p)) bad(`policies.${who}`);
+  for (const k of ["grants", "distribution"]) if (p[k] !== void 0) bad(`policies.${who}.${k} \u306F\u66F8\u3051\u306A\u3044\uFF08\u672A\u767B\u9332\u306E\u88FD\u54C1\u306F upload\u30FBverify \u3060\u3051\u3067\u3001\u914D\u5E03\u3057\u306A\u3044\uFF09`);
+  if (isObj(p.output) && p.output.updater !== void 0) bad(`policies.${who}.output.updater \u306F\u66F8\u3051\u306A\u3044`);
+  const n = normalizeProject("policy", { kinds: p.kinds, maxBytes: p.maxBytes, arch: p.arch, signing: p.signing, output: p.output });
+  return { ...n, grants: { [who]: ["upload", "verify"] }, unregistered: true };
+}
+function resolveProject(config, id, principal) {
+  if (Object.hasOwn(config.projects, id)) return config.projects[id];
+  if (typeof principal !== "string" || !isObj(config.policies) || !Object.hasOwn(config.policies, principal)) return null;
+  return config.policies[principal];
+}
 function normalizeSigning(s) {
   if (s === void 0 || s === null) return null;
   if (!isObj(s)) bad("signing");
@@ -138,7 +151,7 @@ function normalizeConfig(raw) {
   };
   const projects = {};
   for (const [id, p] of Object.entries(isObj(raw.projects) ? raw.projects : {})) projects[id] = normalizeProject(id, p);
-  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, "retentionDays"), signing: normalizeSigning(raw.signing), projects };
+  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, "retentionDays"), signing: normalizeSigning(raw.signing), projects, policies: Object.fromEntries(Object.entries(isObj(raw.policies) ? raw.policies : {}).map(([who, p]) => [who, normalizePolicy(who, p)])) };
 }
 function loadConfig(file) {
   absPath(file, "\u7BA1\u7406\u8A2D\u5B9A\u306E\u5834\u6240");
@@ -217,6 +230,10 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, principal TEXT, op TEXT NOT NULL, subject TEXT, detail TEXT
 );
+CREATE TABLE IF NOT EXISTS downloads (
+  id TEXT PRIMARY KEY, principal TEXT NOT NULL, job_id TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT
+);
 `;
 var JSON_COLS = ["blocker", "signing", "artifacts", "distribution"];
 var JOB_COLS = ["state", "stage", "resume_stage", "error_code", "error", ...JSON_COLS];
@@ -266,6 +283,18 @@ function openStore(file, { now = () => /* @__PURE__ */ new Date() } = {}) {
     uploadsIn: (state) => db.prepare("SELECT * FROM uploads WHERE state = ?").all(state).map(plain),
     /** その受付を入力にした、まだ終わっていないジョブの数。 */
     liveJobsOfUpload: (id) => Number(db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE upload_id = ? AND state NOT IN ('succeeded', 'failed')").get(id).n),
+    /** 取得の token を作る。同じジョブ・同じ名前の未使用の物は、先に無効にする（再発行で古い token は使えない）。 */
+    createDownload(d) {
+      db.prepare("UPDATE downloads SET state = 'revoked' WHERE job_id = ? AND name = ? AND state = 'pending'").run(d.job_id, d.name);
+      db.prepare("INSERT INTO downloads (id, principal, job_id, name, token_hash, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(d.id, d.principal, d.job_id, d.name, d.token_hash, "pending", iso(), d.expires_at);
+    },
+    downloadByTokenHash: (h) => plain(db.prepare("SELECT * FROM downloads WHERE token_hash = ?").get(h)),
+    /** 1 回だけの読み出し: pending の物だけを used にする。取れたら true。 */
+    claimDownload: (id) => db.prepare("UPDATE downloads SET state = 'used', used_at = ? WHERE id = ? AND state = 'pending'").run(iso(), id).changes === 1,
+    setDownloadState(id, state) {
+      db.prepare("UPDATE downloads SET state = ? WHERE id = ?").run(state, id);
+    },
+    downloadsIn: (state) => db.prepare("SELECT * FROM downloads WHERE state = ?").all(state).map(plain),
     insertJob(j) {
       const t = iso();
       db.prepare("INSERT INTO jobs (id, principal, project, version, mode, input_key, upload_id, commit_id, kind, input_sha256, input_bytes, state, queued_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(j.id, j.principal, j.project, j.version, j.mode, j.input_key, j.upload_id ?? null, j.commit_id ?? null, j.kind ?? null, j.input_sha256 ?? null, j.input_bytes ?? null, "queued", t, t);
@@ -292,7 +321,9 @@ var RE = {
   sha256: /^[0-9a-f]{64}$/,
   commit: /^[0-9a-f]{40}$/,
   upload: /^upl_[0-9A-Za-z]{6,40}$/,
-  job: /^job_[0-9A-Za-z]{6,40}$/
+  job: /^job_[0-9A-Za-z]{6,40}$/,
+  // 成果物の名前は台帳の名前との完全一致でだけ使う（path には使わない）。
+  artifact: /^[^\/\\\0]{1,200}$/
 };
 var MODES = ["verify", "publish"];
 var no = (error_code, error) => ({ ok: false, error_code, error });
@@ -301,11 +332,11 @@ var str = (v, re) => typeof v === "string" && re.test(v);
 var INVALID = () => no("invalid-request", "\u8981\u6C42\u306E\u5F62\u304C\u4E0D\u6B63");
 function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wake = () => {
 } }) {
-  const projectOf = (id) => Object.hasOwn(config.projects, id) ? config.projects[id] : null;
+  const projectOf = (id, principal) => resolveProject(config, id, principal);
   const can = (principal, p, perm) => Object.hasOwn(p.grants, principal) && p.grants[principal].includes(perm);
   function prepareUpload(principal, a) {
     if (!str(a.project, RE.project) || !str(a.version, RE.version) || !KINDS.includes(a.kind) || !Number.isSafeInteger(a.bytes) || a.bytes <= 0 || !str(a.sha256, RE.sha256)) return INVALID();
-    const p = projectOf(a.project);
+    const p = projectOf(a.project, principal);
     if (!p) return no("project-unknown", "\u767B\u9332\u3055\u308C\u3066\u3044\u306A\u3044\u88FD\u54C1");
     if (!can(principal, p, "upload")) return no("forbidden", "\u3053\u306E\u88FD\u54C1\u3078\u9001\u308B\u6A29\u9650\u304C\u7121\u3044");
     if (!p.kinds.includes(a.kind)) return no("kind-not-allowed", "\u3053\u306E\u88FD\u54C1\u306B\u767B\u9332\u3055\u308C\u3066\u3044\u306A\u3044\u7A2E\u985E");
@@ -333,13 +364,14 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
     const hasCommit = a.commit !== void 0;
     if (!str(a.project, RE.project) || !str(a.version, RE.version) || !MODES.includes(a.mode) || hasUpload === hasCommit) return INVALID();
     if (hasUpload ? !str(a.upload_id, RE.upload) : !str(a.commit, RE.commit)) return INVALID();
-    const p = projectOf(a.project);
+    const p = projectOf(a.project, principal);
     if (!p) return no("project-unknown", "\u767B\u9332\u3055\u308C\u3066\u3044\u306A\u3044\u88FD\u54C1");
     if (!can(principal, p, a.mode)) return no("forbidden", `\u3053\u306E\u88FD\u54C1\u306E ${a.mode} \u306E\u6A29\u9650\u304C\u7121\u3044`);
     if (hasCommit) return no("commit-not-allowed", "\u767B\u9332\u6E08\u307F\u306E repo\u30FB\u8A31\u3057\u305F ref \u306B\u7121\u3044 commit");
     const r = resolveUpload(principal, a);
     if (r.error) return r.error;
     const { input } = r;
+    if (p.unregistered) input.input_key = `${input.input_key}@${principal}`;
     if (!p.kinds.includes(input.kind)) return no("kind-not-allowed", "\u3053\u306E\u88FD\u54C1\u306B\u767B\u9332\u3055\u308C\u3066\u3044\u306A\u3044\u7A2E\u985E");
     const existing = store.findJob(a.project, a.version, a.mode, input.input_key);
     if (existing) {
@@ -353,7 +385,7 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
       }
       return { ok: true, job_id: existing.id, state, deduplicated: true };
     }
-    const conflict = store.jobsOfVersion(a.project, a.version).some((j) => j.input_key !== input.input_key && (j.state !== "failed" || ["publishing", "published"].includes(j.stage)));
+    const conflict = store.jobsOfVersion(a.project, a.version).some((j) => (!p.unregistered || j.principal === principal) && j.input_key !== input.input_key && (j.state !== "failed" || ["publishing", "published"].includes(j.stage)));
     if (conflict) return no("version-input-conflict", "\u540C\u3058\u7248\u3067\u5165\u529B\u306E hash \u304C\u9055\u3046");
     if (a.mode === "publish") {
       const verified = store.findJob(a.project, a.version, "verify", input.input_key);
@@ -369,7 +401,7 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
     if (!str(a.job_id, RE.job)) return INVALID();
     const j = store.getJob(a.job_id);
     if (!j || j.principal !== principal) return no("job-not-found", "\u7121\u3044\u3001\u307E\u305F\u306F\u307B\u304B\u306E\u4E3B\u4F53\u306E\u30B8\u30E7\u30D6");
-    const p = projectOf(j.project);
+    const p = projectOf(j.project, j.principal);
     const out = { ok: true, job_id: j.id, project: j.project, version: j.version, mode: j.mode, state: j.state };
     if (j.stage) out.stage = j.stage;
     if (j.state === "failed") {
@@ -389,7 +421,24 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
     out.timestamps = { queued_at: j.queued_at, updated_at: j.updated_at };
     return out;
   }
-  const OPS = { "prepare-upload": prepareUpload, submit, status };
+  function prepareDownload(principal, a) {
+    if (!str(a.job_id, RE.job) || a.name !== void 0 && !str(a.name, RE.artifact)) return INVALID();
+    const j = store.getJob(a.job_id);
+    if (!j || j.principal !== principal) return no("job-not-found", "\u7121\u3044\u3001\u307E\u305F\u306F\u307B\u304B\u306E\u4E3B\u4F53\u306E\u30B8\u30E7\u30D6");
+    if (j.state !== "succeeded") return no("job-not-succeeded", "\u5B8C\u4E86\uFF08succeeded\uFF09\u3057\u305F\u30B8\u30E7\u30D6\u306E\u6210\u679C\u7269\u3060\u3051\u53D6\u5F97\u3067\u304D\u308B");
+    const arts = j.artifacts ?? [];
+    if (a.name === void 0 && arts.length !== 1) return no("artifact-not-found", "\u6210\u679C\u7269\u304C 1 \u3064\u3067\u306A\u3044\u6642\u306F name \u3092\u6E21\u3059");
+    const art = a.name === void 0 ? arts[0] : arts.find((x) => x.name === a.name);
+    if (!art) return no("artifact-not-found", "\u3053\u306E\u30B8\u30E7\u30D6\u306B\u7121\u3044\u6210\u679C\u7269");
+    if (!hasHttpsUpload(config)) return no("upload-endpoint-unavailable", "HTTPS \u306E\u53D7\u3051\u6E21\u3057\u5148\u304C\u767B\u9332\u3055\u308C\u3066\u3044\u306A\u3044");
+    const token = crypto2.randomBytes(32).toString("base64url");
+    const id = newId("dl");
+    const expires_at = stamp(new Date(now().getTime() + config.upload.ttlSeconds * 1e3));
+    store.createDownload({ id, principal, job_id: j.id, name: art.name, token_hash: hashToken(token), expires_at });
+    store.audit(principal, "prepare-download", id, { job_id: j.id, name: art.name });
+    return { ok: true, download_id: id, expires_at, artifact: { name: art.name, sha256: art.sha256, bytes: art.bytes }, download: { method: "GET", url: `${config.upload.publicBase}/d/${token}` } };
+  }
+  const OPS = { "prepare-upload": prepareUpload, "prepare-download": prepareDownload, submit, status };
   function handle(principal, req) {
     try {
       if (!isObj2(req) || req.v !== 1 || typeof req.op !== "string" || !Object.hasOwn(OPS, req.op) || !isObj2(req.args)) return INVALID();
@@ -411,6 +460,7 @@ import path2 from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 var TOKEN_RE = /^\/u\/([A-Za-z0-9_-]{43})$/;
+var DL_RE = /^\/d\/([A-Za-z0-9_-]{43})$/;
 var DAY_MS = 24 * 60 * 60 * 1e3;
 function sweepUploads({ config, store, now = () => /* @__PURE__ */ new Date() }) {
   const t = stamp(now());
@@ -438,12 +488,45 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
     store.setUploadState(u.id, "rejected");
     store.audit(u.principal, "upload-rejected", u.id, { reason: "interrupted" });
   }
+  async function serveDownload(req, res, token, send) {
+    if (req.method !== "GET") return send(405);
+    const dl = store.downloadByTokenHash(hashToken(token));
+    if (!dl) return send(404);
+    if (dl.state !== "pending") return send(409);
+    if (stamp(now()) >= dl.expires_at) {
+      store.setDownloadState(dl.id, "expired");
+      store.audit(dl.principal, "download-expired", dl.id);
+      return send(410);
+    }
+    const job = store.getJob(dl.job_id);
+    const art = job && job.state === "succeeded" ? (job.artifacts ?? []).find((a) => a.name === dl.name) : null;
+    if (!art) return send(404);
+    const file = path2.join(config.dataDir, "work", job.id, "out", path2.basename(art.name));
+    let st;
+    try {
+      st = fs3.lstatSync(file);
+    } catch {
+      return send(404);
+    }
+    if (!st.isFile() || st.size !== art.bytes) return send(404);
+    if (!store.claimDownload(dl.id)) return send(409);
+    res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": st.size, "X-Content-Sha256": art.sha256, Connection: "close" });
+    try {
+      await pipeline(fs3.createReadStream(file), res);
+      store.audit(dl.principal, "download-served", dl.id, { job_id: job.id, name: art.name, bytes: st.size });
+    } catch {
+      store.audit(dl.principal, "download-aborted", dl.id, { job_id: job.id, name: art.name });
+      res.destroy();
+    }
+  }
   async function handler(req, res) {
     const send = (status) => {
       if (res.headersSent || res.destroyed) return;
       res.writeHead(status, { "Content-Type": "application/json", Connection: "close" });
       res.end(JSON.stringify({ ok: status === 201 }) + "\n");
     };
+    const d = DL_RE.exec(req.url || "");
+    if (d) return serveDownload(req, res, d[1], send);
     const m = TOKEN_RE.exec(req.url || "");
     if (!m) return send(404);
     if (req.method !== "PUT") return send(405);
@@ -573,7 +656,7 @@ function createRunner({ config, store, executors = {} }) {
   }
   async function runJob(queued) {
     const order = STAGES[queued.mode];
-    const project = config.projects[queued.project];
+    const project = resolveProject(config, queued.project, queued.principal);
     const upload = queued.upload_id ? store.getUpload(queued.upload_id) : null;
     const input = { kind: queued.kind, sha256: queued.input_sha256, bytes: queued.input_bytes, path: upload && upload.state === "finalized" ? upload.path : null, commit: queued.commit_id };
     for (let i = Math.max(0, order.indexOf(queued.resume_stage ?? "")); i < order.length; i++) {
