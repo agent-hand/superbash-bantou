@@ -87,9 +87,25 @@ function httpsUrl(u) {
   return url;
 }
 
-function put(u, method, headers, file, bytes) {
+/**
+ * 受け渡し口の TLS の設定。MCP の応答に証明書（tls.cert_pem・tls.cert_sha256）があれば、その 1 枚に固定する
+ * （SAN や公開 CA には頼らない。相手の証明書がその 1 枚と同じ時だけ送る）。無ければ --cacert か既定の CA。
+ */
+function tlsOpts(pin) {
+  if (pin === undefined || pin === null) return { ca: CA };
+  if (typeof pin !== 'object' || typeof pin.cert_pem !== 'string' || typeof pin.cert_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(pin.cert_sha256)) throw new Error('応答の証明書の形が不正');
+  let fp;
+  try { fp = new crypto.X509Certificate(pin.cert_pem).fingerprint256.replace(/:/g, '').toLowerCase(); } catch { throw new Error('応答の証明書を読めない'); }
+  if (fp !== pin.cert_sha256) throw new Error('応答の証明書と SHA-256 が合わない');
+  return {
+    ca: pin.cert_pem,
+    checkServerIdentity: (_host, cert) => (crypto.createHash('sha256').update(cert.raw).digest('hex') === fp ? undefined : new Error('接続先の証明書が応答の証明書と違う')),
+  };
+}
+
+function put(u, method, headers, file, bytes, pin) {
   return new Promise((resolve, reject) => {
-    const req = https.request(httpsUrl(u), { method, headers: { ...headers, 'Content-Length': bytes }, ca: CA }, (res) => {
+    const req = https.request(httpsUrl(u), { method, headers: { ...headers, 'Content-Length': bytes }, ...tlsOpts(pin) }, (res) => {
       res.resume();
       res.on('end', () => resolve(res.statusCode));
     });
@@ -99,9 +115,9 @@ function put(u, method, headers, file, bytes) {
   });
 }
 
-function get(u, dest) {
+function get(u, dest, pin) {
   return new Promise((resolve, reject) => {
-    const req = https.get(httpsUrl(u), { ca: CA }, (res) => {
+    const req = https.get(httpsUrl(u), { ...tlsOpts(pin) }, (res) => {
       if (res.statusCode !== 200) { res.resume(); res.on('end', () => resolve({ status: res.statusCode })); return; }
       const h = crypto.createHash('sha256');
       let n = 0;
@@ -136,7 +152,7 @@ try {
   const p = await command('release prepare-upload', { project: opt.project, version: opt.version, kind: opt.kind, bytes: String(input.bytes), sha256: input.sha256 });
   if (!p.json?.upload?.url) throw new Error(`prepare-upload が失敗: ${p.json?.error_code || p.raw}`);
   console.log(`prepare-upload: upload_id=${p.json.upload_id} expires_at=${p.json.expires_at}`);
-  const putStatus = await put(p.json.upload.url, p.json.upload.method, p.json.upload.headers || {}, opt.file, input.bytes);
+  const putStatus = await put(p.json.upload.url, p.json.upload.method, p.json.upload.headers || {}, opt.file, input.bytes, p.json.upload.tls);
   console.log(`PUT: http=${putStatus}`);
   if (putStatus < 200 || putStatus > 299) throw new Error('PUT が失敗');
 
@@ -175,7 +191,7 @@ try {
       if (!d.json?.download?.url) throw new Error(`prepare-download が失敗: ${d.json?.error_code || d.raw}`);
       const tmp = path.join(opt.out, `.${name}.part-${crypto.randomBytes(6).toString('hex')}`);
       let got;
-      try { got = await get(d.json.download.url, tmp); } catch (e) { got = { status: 0, error: redact(e.message) }; }
+      try { got = await get(d.json.download.url, tmp, d.json.download.tls); } catch (e) { got = { status: 0, error: redact(e.message) }; }
       const ok = got.status === 200 && got.sha256 === d.json.artifact.sha256 && got.bytes === d.json.artifact.bytes;
       console.log(`GET ${name}（${attempt} 回目）: http=${got.status} bytes=${got.bytes ?? '-'} 照合=${ok ? '一致' : '不一致'}${got.error ? ' ' + got.error : ''}`);
       if (ok) done = { name, sha256: got.sha256, bytes: got.bytes, download_id: d.json.download_id, file: dest };

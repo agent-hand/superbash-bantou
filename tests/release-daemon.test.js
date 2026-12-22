@@ -623,3 +623,56 @@ test('未登録の製品: 主体ごとの固定の署名ポリシーで受け、
   }
   assert.deepEqual(makeConfig('/tmp/rsv-none').policies, {});
 });
+
+test('受け渡し口の証明書: TLS を終端する設定では prepare-upload・prepare-download の応答に証明書が載り、その 1 枚に固定して送れる', async () => {
+  const https = require('node:https');
+  const { spawnSync } = require('node:child_process');
+  const dir = makeTmp('rsv-tls-');
+  let svc;
+  try {
+    const crt = path.join(dir, 'tls.crt');
+    const key = path.join(dir, 'tls.key');
+    // SAN は接続先（127.0.0.1）と合わせない: 固定は SAN に頼らない
+    const o = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '2', '-subj', '/CN=pin-test'], { encoding: 'utf8' });
+    assert.equal(o.status, 0, o.stderr);
+    const fp = new crypto.X509Certificate(fs.readFileSync(crt)).fingerprint256.replace(/:/g, '').toLowerCase();
+    const config = makeConfig(dir, { upload: { listen: { host: '127.0.0.1', port: 0 }, publicBase: 'https://upload.example.invalid', ttlSeconds: 600, tls: { certFile: crt, keyFile: key } } });
+    svc = await start(config, { executors: fakes([]) });
+    const body = Buffer.from('tls-pin');
+    const r = prepare(svc, 'alice', body);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.upload.tls.cert_sha256, fp);
+    assert.equal(new crypto.X509Certificate(r.upload.tls.cert_pem).fingerprint256.replace(/:/g, '').toLowerCase(), fp);
+    assert.ok(!/PRIVATE KEY/.test(JSON.stringify(r)));
+    const send = (tls, method, pathname, data) => new Promise((resolve) => {
+      const req = https.request({
+        host: '127.0.0.1', port: svc.uploadPort, method, path: pathname,
+        headers: data ? { 'Content-Type': 'application/octet-stream', 'Content-Length': data.length } : {},
+        ca: tls.cert_pem,
+        checkServerIdentity: (_h, cert) => (sha(cert.raw) === tls.cert_sha256 ? undefined : new Error('pin-mismatch')),
+      }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+      req.on('error', (e) => resolve(`error:${e.message}`));
+      req.end(data);
+    });
+    // 指紋が違えば送らない
+    assert.equal(await send({ cert_pem: r.upload.tls.cert_pem, cert_sha256: '0'.repeat(64) }, 'PUT', new URL(r.upload.url).pathname, body), 'error:pin-mismatch');
+    assert.equal(await send(r.upload.tls, 'PUT', new URL(r.upload.url).pathname, body), 201);
+    const s = call(svc, 'alice', 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', upload_id: r.upload_id });
+    assert.equal(s.ok, true, JSON.stringify(s));
+    await until(() => call(svc, 'alice', 'status', { job_id: s.job_id }).state === 'succeeded');
+    const d = call(svc, 'alice', 'prepare-download', { job_id: s.job_id, name: 'out.zip' });
+    assert.equal(d.ok, true, JSON.stringify(d));
+    assert.equal(d.download.tls.cert_sha256, fp);
+    assert.equal(d.download.tls.cert_pem, r.upload.tls.cert_pem);
+    assert.ok(!/PRIVATE KEY/.test(JSON.stringify(d)));
+  } finally {
+    if (svc) await svc.close();
+    rmTmp(dir);
+  }
+  // TLS を service が終端しない設定では載せない
+  await withSvc(async (plain) => {
+    const r = prepare(plain, 'alice', Buffer.from('x'));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.upload.tls, undefined);
+  }, { executors: fakes([]) });
+});

@@ -2,6 +2,7 @@
 // ここは決めるだけで、署名・公開は走らせない（runner.ts）。
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 
 import { KINDS, hasHttpsUpload, resolveProject } from './config.ts';
 import { stamp } from './redact.ts';
@@ -24,9 +25,22 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const str = (v, re) => typeof v === 'string' && re.test(v);
 const INVALID = () => no('invalid-request', '要求の形が不正');
 
+/**
+ * 受け渡し口の証明書（公開の情報だけ。鍵は読まない）。呼び出し元はこの証明書で接続先を固定する。
+ * TLS を service が終端しない設定（upload.tls が無い）では載せない。
+ */
+function tlsPin(config) {
+  const t = config.upload.tls;
+  if (!t) return null;
+  const x = new crypto.X509Certificate(fs.readFileSync(t.certFile));
+  return { cert_pem: x.toString(), cert_sha256: x.fingerprint256.replace(/:/g, '').toLowerCase() };
+}
+
 export function createCore({ config, store, now = () => new Date(), wake = () => {} }) {
   // 未登録の製品は、主体ごとの固定ポリシーで解く（署名の方式・identity は引数では受けない）。
   const projectOf = (id, principal) => resolveProject(config, id, principal);
+  const pin = tlsPin(config);
+  const pinned = pin ? { tls: pin } : {};
   const can = (principal, p, perm) => Object.hasOwn(p.grants, principal) && p.grants[principal].includes(perm);
 
   function prepareUpload(principal, a) {
@@ -42,7 +56,7 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
     const expires_at = stamp(new Date(now().getTime() + config.upload.ttlSeconds * 1000));
     store.createUpload({ id, principal, project: a.project, version: a.version, kind: a.kind, bytes: a.bytes, sha256: a.sha256, token_hash: hashToken(token), expires_at });
     store.audit(principal, 'prepare-upload', id, { project: a.project, version: a.version, kind: a.kind, bytes: a.bytes, sha256: a.sha256 });
-    return { ok: true, upload_id: id, expires_at, upload: { method: 'PUT', url: `${config.upload.publicBase}/u/${token}`, headers: { 'Content-Type': 'application/octet-stream' } } };
+    return { ok: true, upload_id: id, expires_at, upload: { method: 'PUT', url: `${config.upload.publicBase}/u/${token}`, headers: { 'Content-Type': 'application/octet-stream' }, ...pinned } };
   }
 
   /** 確定済みの受付を入力として解く。 */
@@ -146,7 +160,7 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
     const expires_at = stamp(new Date(now().getTime() + config.upload.ttlSeconds * 1000));
     store.createDownload({ id, principal, job_id: j.id, name: art.name, token_hash: hashToken(token), expires_at });
     store.audit(principal, 'prepare-download', id, { job_id: j.id, name: art.name });
-    return { ok: true, download_id: id, expires_at, artifact: { name: art.name, sha256: art.sha256, bytes: art.bytes }, download: { method: 'GET', url: `${config.upload.publicBase}/d/${token}` } };
+    return { ok: true, download_id: id, expires_at, artifact: { name: art.name, sha256: art.sha256, bytes: art.bytes }, download: { method: 'GET', url: `${config.upload.publicBase}/d/${token}`, ...pinned } };
   }
 
   const OPS = { 'prepare-upload': prepareUpload, 'prepare-download': prepareDownload, submit, status };
