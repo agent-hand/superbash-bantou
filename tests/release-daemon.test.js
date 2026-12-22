@@ -399,3 +399,41 @@ test('入口の葉（release の CLI）から socket 越しに、受付・送信
     assert.equal((await cli(['status', '--job-id', sub.json.job_id], anon)).json.error_code, 'principal-unknown');
   }, { executors: fakes([]) });
 });
+
+test('受付: 期限切れの受付を閉じ、保管の期限を過ぎて使われていない入力だけを消し、監査に残す', async () => {
+  const { sweepUploads } = require('../service/src/receiver.ts');
+  const DAY = 24 * 60 * 60 * 1000;
+  const clock = { t: Date.parse('2026-01-01T00:00:00Z') };
+  await withSvc(async (svc, { config }) => {
+    const now = () => new Date(clock.t);
+    const body = Buffer.from('synthetic-archive-sweep');
+    const kept = await upload(svc, 'alice', body, { version: '3.0.0' });
+    const pending = prepare(svc, 'alice', body, { version: '3.0.1' });
+    assert.equal(pending.ok, true, JSON.stringify(pending));
+    const file = svc.store.getUpload(kept).path;
+    assert.equal(config.retentionDays, 30);
+
+    // 保管の期限の前: 送られなかった受付は閉じ、確定した入力は残す
+    clock.t += 29 * DAY;
+    sweepUploads({ config, store: svc.store, now });
+    assert.equal(svc.store.getUpload(pending.upload_id).state, 'expired');
+    assert.equal(svc.store.getUpload(kept).state, 'finalized');
+    assert.equal(fs.existsSync(file), true);
+    assert.equal(svc.store.auditRows().some((r) => r.op === 'upload-deleted'), false);
+
+    // 保管の期限の後: 使われていない入力を消す
+    clock.t += 2 * DAY;
+    sweepUploads({ config, store: svc.store, now });
+    assert.equal(svc.store.getUpload(kept).state, 'deleted');
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.existsSync(path.dirname(file)), false);
+    const rows = svc.store.auditRows();
+    assert.ok(rows.some((r) => r.op === 'upload-expired' && r.subject === pending.upload_id));
+    assert.ok(rows.some((r) => r.op === 'upload-deleted' && r.subject === kept));
+
+    // 消した入力では実行できない
+    const s = call(svc, 'alice', 'submit', { project: 'demo', version: '3.0.0', mode: 'verify', upload_id: kept });
+    assert.equal(s.error_code, 'upload-not-found');
+    assert.equal(s.job_id, undefined);
+  }, { clock });
+});
