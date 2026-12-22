@@ -52,6 +52,7 @@ int main(int argc, char **argv) {
   if (strcmp(op, "lock") == 0 && argc == 3) {
     s = SecKeychainLock(kc);
     if (s != errSecSuccess) fprintf(stderr, "release-keychain: lock が失敗 (%d)\n", (int)s);
+    CFRelease(kc);
     return s == errSecSuccess ? 0 : 1;
   }
   if (strcmp(op, "status") == 0 && argc == 3) {
@@ -59,9 +60,11 @@ int main(int argc, char **argv) {
     s = SecKeychainGetStatus(kc, &st);
     if (s != errSecSuccess) {
       fprintf(stderr, "release-keychain: status が失敗 (%d)\n", (int)s);
+      CFRelease(kc);
       return 1;
     }
     puts((st & kSecUnlockStateStatus) ? "unlocked" : "locked");
+    CFRelease(kc);
     return 0;
   }
   if (strcmp(op, "unlock") == 0 && argc == 4 && argv[3][0] == '/') {
@@ -70,12 +73,15 @@ int main(int argc, char **argv) {
     if (n < 0) {
       memset_s(buf, sizeof buf, 0, sizeof buf);
       fputs("release-keychain: secret の file が読めないか、形・権限が不正\n", stderr);
+      CFRelease(kc);
       return 1;
     }
     s = SecKeychainUnlock(kc, (UInt32)n, buf, true);
     memset_s(buf, sizeof buf, 0, sizeof buf);
     if (s != errSecSuccess) fprintf(stderr, "release-keychain: unlock が失敗 (%d)\n", (int)s);
+    CFRelease(kc);
     return s == errSecSuccess ? 0 : 1;
   }
+  CFRelease(kc);
   return usage();
 }
