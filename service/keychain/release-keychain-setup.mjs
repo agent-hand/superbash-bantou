@@ -36,7 +36,8 @@ function checkParams(p) {
   if (p.node !== undefined && (typeof p.node !== 'string' || !SAFE_PATH.test(p.node))) throw fail('設定の node が不正');
   if (typeof p.certSha1 !== 'string' || !/^[0-9A-Fa-f]{40}$/.test(p.certSha1)) throw fail('設定の certSha1 が不正');
   if (typeof p.certSha256 !== 'string' || !/^[0-9A-Fa-f]{64}$/.test(p.certSha256)) throw fail('設定の certSha256 が不正');
-  return { user: p.user, signingDir: p.signingDir, helper: p.helper, sha1: p.certSha1.toUpperCase(), sha256: p.certSha256.toUpperCase() };
+  if (p.logFile !== undefined && (typeof p.logFile !== 'string' || !SAFE_PATH.test(p.logFile) || p.logFile.includes('/../'))) throw fail('設定の logFile が不正（英数字と . _ - / だけの絶対 path）');
+  return { user: p.user, signingDir: p.signingDir, helper: p.helper, sha1: p.certSha1.toUpperCase(), sha256: p.certSha256.toUpperCase(), ...(p.logFile ? { logFile: p.logFile } : {}) };
 }
 
 function layout(dir) {
@@ -250,8 +251,36 @@ function readP12Stdin() {
   return Buffer.concat(chunks);
 }
 
+/**
+ * 実行の記録（開始・工程の合否・拒否や失敗の理由）を 1 行ずつ残す。秘密・指紋・password は渡さない事（工程の名前と合否だけ）。
+ * 設定の logFile が分かった後はその file へ追記し、分かる前と書けない時は syslog（logger）へ出す。記録の失敗では止めない。
+ */
+function makeRecord(state) {
+  return (m) => {
+    const text = String(m).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 400);
+    try {
+      if (state.logFile) {
+        fs.appendFileSync(state.logFile, `${new Date().toISOString()} pid=${process.pid} ${text}\n`, { mode: 0o600 });
+        return;
+      }
+    } catch {
+      // 下の syslog へ
+    }
+    try {
+      spawnSync('/usr/bin/logger', ['-t', 'release-keychain-setup', text], { env: { PATH: ENV_PATH }, stdio: 'ignore', timeout: 5000 });
+    } catch {
+      // 記録できなくても続ける
+    }
+  };
+}
+
 function main(argv) {
-  const say = (m) => process.stdout.write(`release-keychain-setup: ${m}\n`);
+  const state = { logFile: null };
+  const record = makeRecord(state);
+  const say = (m) => {
+    process.stdout.write(`release-keychain-setup: ${m}\n`);
+    record(m);
+  };
   try {
     if (process.platform !== 'darwin') throw fail('mac でだけ動く');
     if (process.geteuid() === 0 || process.getuid() === 0) throw fail('root では動かさない（sudo release-keychain-setup から起動する）');
@@ -264,6 +293,8 @@ function main(argv) {
     if (!rootOwned(p.helper) || !rootOwned(path.dirname(p.helper))) throw fail('helper が root の持ち物でないか、ほかの user が書ける');
     if (os.userInfo().username !== p.user) throw fail('サービス用の user で動いていない');
     process.umask(0o077);
+    state.logFile = p.logFile ?? null;
+    record(`開始: p12=${argv.includes('--p12-stdin') ? 'あり' : 'なし'}`);
     const input = {};
     if (argv.includes('--p12-stdin')) {
       input.p12 = readP12Stdin();
@@ -273,7 +304,9 @@ function main(argv) {
     say(r.state === 'created' ? `完了: 専用の keychain を作った（${r.dir}）。p12 の写しは消した。元の p12 は手で消す` : '完了: 変更なし');
     return 0;
   } catch (e) {
-    process.stderr.write(`release-keychain-setup: 拒否・失敗: ${e instanceof SetupError ? e.message : '予期しない失敗'}\n`);
+    const why = e instanceof SetupError ? e.message : '予期しない失敗';
+    process.stderr.write(`release-keychain-setup: 拒否・失敗: ${why}\n`);
+    record(`拒否・失敗: ${why}`);
     return 1;
   }
 }
@@ -287,4 +320,4 @@ const invoked = (() => {
 })();
 if (invoked) process.exit(main(process.argv.slice(2)));
 
-export { setup, quote, checkParams, layout, matching, main };
+export { setup, quote, checkParams, layout, matching, main, makeRecord };

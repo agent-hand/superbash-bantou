@@ -156,3 +156,27 @@ test('setup: 有効期間の外の証明書は、作りかけを消して止ま�
     assert.equal(mod.setup(params(ok, 's-old'), { p12: ok.p12, password: ok.password }).state, 'created');
   });
 });
+
+test('setup: 失敗の記録（logFile へ 1 行ずつ追記。設定の logFile の形）', async () => {
+  const mod = await load();
+  const base = { user: '_svc', signingDir: '/tmp/x/signing', helper: '/tmp/x/helper', certSha1: 'A'.repeat(40), certSha256: 'B'.repeat(64) };
+  assert.equal('logFile' in mod.checkParams(base), false);
+  assert.equal(mod.checkParams({ ...base, logFile: '/tmp/x/log/setup.log' }).logFile, '/tmp/x/log/setup.log');
+  for (const bad of ['setup.log', '/tmp/x/../y.log', '/tmp/a b.log', 7]) assert.throws(() => mod.checkParams({ ...base, logFile: bad }), /logFile が不正/, String(bad));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'r20-rec-'));
+  try {
+    const file = path.join(dir, 'setup.log');
+    const record = mod.makeRecord({ logFile: file });
+    record('開始: p12=あり');
+    record('拒否・失敗: import が失敗\n2 行目');
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /^\d{4}-\d\d-\d\dT[\d:.]+Z pid=\d+ 開始: p12=あり$/);
+    assert.match(lines[1], /拒否・失敗: import が失敗 2 行目$/);
+    assert.equal(fs.statSync(file).mode & 0o077, 0);
+    // 書けない先でも止まらない（syslog へ回る）。
+    assert.doesNotThrow(() => mod.makeRecord({ logFile: path.join(dir, 'none', 'x.log') })('書けない先'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

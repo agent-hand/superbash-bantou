@@ -8,7 +8,11 @@ set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 umask 077
-say() { echo "release-keychain-setup: $*" >&2; }
+# 入口での拒否は、端末に出すのに加えて syslog にも残す（後から、どこで止まったかを辿れるように）。
+say() {
+  echo "release-keychain-setup: $*" >&2
+  /usr/bin/logger -t release-keychain-setup "入口: $*" 2>/dev/null || :
+}
 
 [ "$(/usr/bin/id -u)" = 0 ] || { say 'sudo で実行する'; exit 77; }
 [ $# -le 1 ] || { say '使い方: sudo release-keychain-setup [<identity.p12>]'; exit 64; }
