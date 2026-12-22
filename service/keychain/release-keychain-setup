@@ -45,6 +45,14 @@ cd / || exit 1
 if [ $# -eq 1 ]; then
   case "$1" in /*) ;; *) say 'p12 は絶対 path で渡す'; exit 64 ;; esac
   { [ -f "$1" ] && [ ! -L "$1" ]; } || { say 'p12 が普通の file でない'; exit 1; }
-  exec /usr/bin/sudo -n -u "$SVC" /usr/bin/env -i "PATH=$PATH" HOME=/var/empty LANG=C "$NODE" "$MJS" --p12-stdin < "$1"
+  # 先に開き、開いた物（fd 3）だけを検査して渡す。検査と open の間に path を差し替えられても、検査した物と読む物は同じになる。
+  exec 3< "$1"
+  [ "$(/usr/bin/stat -L -f %HT /dev/fd/3 2>/dev/null)" = 'Regular File' ] || { say 'p12 が普通の file でない'; exit 1; }
+  [ "$(/usr/bin/stat -L -f %i /dev/fd/3 2>/dev/null)" = "$(/usr/bin/stat -f %i "$1" 2>/dev/null)" ] || { say 'p12 が、開いた後に差し替えられた'; exit 1; }
+  [ "$(/usr/bin/stat -L -f %u /dev/fd/3 2>/dev/null)" = "${SUDO_UID:-0}" ] || { say 'p12 が、実行した user の持ち物でない'; exit 1; }
+  P12_SIZE=$(/usr/bin/stat -L -f %z /dev/fd/3 2>/dev/null) || { say 'p12 の大きさが読めない'; exit 1; }
+  case "$P12_SIZE" in '' | *[!0-9]*) say 'p12 の大きさが読めない'; exit 1 ;; esac
+  { [ "$P12_SIZE" -gt 0 ] && [ "$P12_SIZE" -le 65536 ]; } || { say 'p12 の形が不正（64KB まで）'; exit 1; }
+  exec /usr/bin/sudo -n -u "$SVC" /usr/bin/env -i "PATH=$PATH" HOME=/var/empty LANG=C "$NODE" "$MJS" --p12-stdin <&3 3<&-
 fi
 exec /usr/bin/sudo -n -u "$SVC" /usr/bin/env -i "PATH=$PATH" HOME=/var/empty LANG=C "$NODE" "$MJS" < /dev/null

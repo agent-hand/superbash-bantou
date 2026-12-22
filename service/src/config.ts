@@ -156,7 +156,26 @@ export function loadConfig(file) {
   } catch {
     bad('JSON でない');
   }
-  return normalizeConfig(raw);
+  const config = normalizeConfig(raw);
+  if (config.signing) checkHelper(config.signing.helper);
+  return config;
+}
+
+/**
+ * 解錠の helper は、root の持ち物で、symlink でなく、ほかの user が書けない事（置いてある dir も同じ）。
+ * setup の入口と同じ条件を、サービスが設定を読む時にも見る。
+ */
+function checkHelper(helper) {
+  if (path.normalize(helper) !== helper) bad('signing.helper は正規の絶対 path');
+  for (const [f, dir] of [[helper, false], [path.dirname(helper), true]]) {
+    let st;
+    try {
+      st = fs.lstatSync(f);
+    } catch {
+      bad('signing.helper が無い');
+    }
+    if (st.isSymbolicLink() || (dir ? !st.isDirectory() : !st.isFile()) || st.uid !== 0 || (st.mode & 0o022) !== 0) bad('signing.helper が root の持ち物でないか、ほかの user が書ける');
+  }
 }
 
 /** 受け渡し先が HTTPS で登録されているか。 */

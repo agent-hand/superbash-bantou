@@ -24,6 +24,8 @@ class SetupError extends Error {}
 const fail = (m) => new SetupError(m);
 
 /** `security -i` の 1 引数として書く形（二重引用符で囲み、\ と " だけを逃がす）。実機の試験で確かめた規則。 */
+// `$` とバッククォートは拒否しない（p12 の password に使える文字）。security -i は shell を通さず、展開しない。
+// その事は tests/release-keychain-setup.test.js が、これらを含む password の import で確かめる。
 function quote(s) {
   if (typeof s !== 'string' || s.length === 0 || s.length > 256 || /[\u0000-\u001f\u007f]/.test(s)) throw fail('password の形が不正（空・長すぎる・制御文字を含む）');
   return `"${s.replace(/[\\"]/g, '\\$&')}"`;

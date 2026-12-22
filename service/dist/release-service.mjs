@@ -155,7 +155,21 @@ function loadConfig(file) {
   } catch {
     bad("JSON \u3067\u306A\u3044");
   }
-  return normalizeConfig(raw);
+  const config = normalizeConfig(raw);
+  if (config.signing) checkHelper(config.signing.helper);
+  return config;
+}
+function checkHelper(helper) {
+  if (path.normalize(helper) !== helper) bad("signing.helper \u306F\u6B63\u898F\u306E\u7D76\u5BFE path");
+  for (const [f, dir] of [[helper, false], [path.dirname(helper), true]]) {
+    let st;
+    try {
+      st = fs.lstatSync(f);
+    } catch {
+      bad("signing.helper \u304C\u7121\u3044");
+    }
+    if (st.isSymbolicLink() || (dir ? !st.isDirectory() : !st.isFile()) || st.uid !== 0 || (st.mode & 18) !== 0) bad("signing.helper \u304C root \u306E\u6301\u3061\u7269\u3067\u306A\u3044\u304B\u3001\u307B\u304B\u306E user \u304C\u66F8\u3051\u308B");
+  }
 }
 function hasHttpsUpload(config) {
   try {

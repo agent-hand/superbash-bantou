@@ -62,6 +62,7 @@ test('setup: security -i の引用と、設定の形', async () => {
   const { quote, checkParams, matching } = await load();
   assert.equal(quote('abc'), '"abc"');
   assert.equal(quote('a b"c\\d'), '"a b\\"c\\\\d"');
+  assert.equal(quote('$a`b`$(c)${d}'), '"$a`b`$(c)${d}"');
   for (const bad of ['', 'a\nb', 'a\u0000b', 'x'.repeat(257), null]) assert.throws(() => quote(bad), /password の形/);
   const ok = { user: 'svc', signingDir: '/var/db/x/etc/signing', helper: '/usr/local/libexec/x/release-keychain', certSha1: 'a'.repeat(40), certSha256: 'b'.repeat(64) };
   assert.equal(checkParams(ok).sha1, 'A'.repeat(40));
@@ -83,7 +84,8 @@ test('setup: 入口の sh は root でなければ動かず、本体は root の
 
 test('setup: 作成→限定の import→検査→施錠。再実行は検査だけ。相違は何も変えずに拒否', MAC, async () => {
   await withFixture(async ({ dir, helper, params, mod }) => {
-    const c = makeP12(dir, 'a', 'a b"c\\d\'e#f$g');
+    // `$`・バッククォート・$( )・${ } を含む password（security -i が展開すれば import が失敗する）。
+    const c = makeP12(dir, 'a', 'a b"c\\d\'e#f$g`id`$(id)${HOME}');
     const lines = [];
     const r = mod.setup(params(c), { p12: c.p12, password: c.password }, (m) => lines.push(m));
     assert.equal(r.state, 'created');
