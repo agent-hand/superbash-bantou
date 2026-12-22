@@ -320,3 +320,30 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 3. 7391 経由で未登録製品を署名し、過去 job の status を読み、結果を #10 へ書く。戻す時は `rollback`。
 4. mac200 に残っている物: `~/r10-sock-stage`、`~/r10-entry-stage`、`~/r10-etest-stage`、写し（今は案の適用済みの状態で稼働中。片付けは `zsh ~/r10-etest-stage/r10-etest.sh down`）、`/tmp/r10sk`。
 - branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
+
+## 2026-12-23 08:29 追記: 本番 7391 を署名専用 socket 方式へ切替済み（最新。上の「本番適用は sam の指示待ち」は古い状態）
+
+### 実施内容
+- 利用者の指示で、候補 41ae3e7（tgz sha256 f1179777834a55abe5cb91e4aa7184853d3fe1d3230cbbf4a691afbac9f1464b）を本番へ適用した。2026-12-23 08:28:01〜08:28:25 JST、`r10-sock.sh apply`、`R10S_*` なし、直前は未完了 job 0・確立済み接続 0。
+- 使った script: `ops/r10/r10-prod-switch.sh`（切替と確認、失敗時は rollback）、`ops/r10/mcp-probe.mjs`（MCP session の使い直しと張り直し）。
+- #10 へ報告: https://github.com/agent-hand/superbash/issues/10#issuecomment-7971825433（本文の控えは `.scratch/r20/issue10-comment-prod1.md`）。
+
+### 確認できた事実（本番、log は `.scratch/r20/mac200-prod-switch1.log`）
+- apply_exit=0・13 秒。service pid 99863→84457、入口 pid 56321→84518（待ち受け 84535）、入口の socket は remote.sock→sign.sock、config sha 先頭 6566809e6dc46d23→88fe6c2007577882、tgz 324a8e5982bdf770→f1179777834a55ab、plist 0f4d82c90ce884e8→d0620a5ef03e0630。
+- 同じ URL http://127.0.0.1:7391/mcp で、未登録製品 r10-hello-sk 0.1.0 が succeeded（job_B5PSWMQVJDAB、主体 r10-sign）、GET 200・照合一致、codesign verify rc=0、Authority=bantou code signing。
+- 切替前の job_Z62PDJGNE8SZ を切替後に読めた。台帳は r4-remote failed 18・succeeded 39 に r10-sign succeeded 1 が増えただけ。
+- 切替前の MCP session id は 404 Session not found、initialize し直すと通った（試験用 client）。
+- 2026-12-23 08:29 の読み取り: unfinished_jobs=0 established=0、7391 を引数に持つ claude 9 process。
+
+### 未実施・未検証
+- 本番で動いている実際の Claude session の張り直し。
+- Bantou Desktop・JAI TUI の製品そのものを本番 7391 経由で署名すること。
+- 本番での rollback（未実行）。
+- 写し（r10et、入口 17397）の片付け、rollback が残す `pkg/package.pre-r10s.restored-*` の片付けの実装。
+
+### 再開の手順
+1. #10 と sam の回答を確かめる。
+2. 状態は mac200 で `zsh ~/r10-sock-stage/r10-sock.sh status`（入口の socket が sign.sock なら適用済み）。
+3. 戻す時は `zsh ~/r10-sock-stage/r10-sock.sh rollback`（控え pre-r10s は本番に残してある）。
+4. 次は実際の Claude session から release を 1 回呼んで張り直しを確かめ、製品（Bantou Desktop・JAI TUI）の署名を 7391 経由で行う。
+- branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
