@@ -210,3 +210,28 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
   2. 判断に沿って、本番の入れ替えと rollback の script を作る（控える物: 本番の package・入口の tgz・`etc/config.json`・plist。入れ替えの前に未完了 job 0 件と確立済み接続 0 件を確かめる）。
   3. 入れ替え → 7391 から未登録製品の通し 1 件と登録済み製品の verify 1 件 → 失敗したら rollback。結果を #10 へ書く。
   4. 並行環境をもう一度使うなら: 候補 tgz を mac200 の `~/r10-par-stage/` へ置いて展開し、`zsh r10-par.sh up` → 試験 → `zsh r10-par.sh down`。
+
+## 追記（2026-12-23 07:08）: 現行入口 7391 を同じ MCP URL で release 対応にする準備（未適用・sam の判断待ち）
+
+最新の状態。これより前の節は当時の記録。
+
+### 実施内容と確認できた事実
+- 現行利用入口は mac200 の `http://127.0.0.1:7391/mcp`（LaunchDaemon `io.agent-hand.superbash-release`、user `test`、socket は `run/remote.sock`・主体 `r4-remote`）。この URL を引数に持つ `claude` 2.1.353 が mac200 に 9 本あった。
+- 本番 config に `policies` は無い（keys は dataDir・sockets・upload・projects・signing、projects 12）。入口は起動時に command の一覧を固定する（一時入口で実測）ので、同じ URL で使うには package の入れ替えと入口の起動し直しが要る。
+- `remote.sock` へ接続できたのは `test` と `_sbrelease` だけ（koube・claude-cli・nobody は EACCES）。
+- 配置の時点の `status`: 未完了 job 0、7391・8443 の確立済み接続 0、入口の一覧に `prepare-download` は 0。
+- 案 (a) 用の script を追加: `ops/r10/r10-entry.sh`（apply・rollback・status）と `ops/r10/r10-entry-config.cjs`（`policies.r4-remote` だけを足す）。mac200 の `~/r10-entry-stage` へ候補 tgz（sha256 aa429751…9d28）と一緒に配置済み。
+
+### 検証
+- 実施: `zsh -n`・`node --check` rc=0。偽の config で `r10-entry-config.cjs` の正常 1 件（policies 以外は不変）・拒否 3 件（file 不変）。mac200 で `r10-entry.sh status`（読み取り）。
+- 未実施: `r10-entry.sh apply` と `rollback` の実行。7391 経由の実署名。
+
+### 残作業・阻害要因
+- 阻害: `policies.r4-remote` の追加は ops 文書 7 節（認証の無い入口へ署名の機能を開けない・policies は別 socket mode 600）と `r10-config.cjs` の拒否から外れる。sam へ疑義を送信し、#10 へもコメントした（issuecomment-7969409173）。返信は未着。本番は変えていない。
+
+### 再開の手順
+1. sam（または #10）の回答を確かめる。
+2. 可なら mac200 で `zsh ~/r10-entry-stage/r10-entry.sh status` → `zsh ~/r10-entry-stage/r10-entry.sh apply aa429751b0e88f4ab22f4db6eb99049f5197add10f34db935ebef4d7f1ef9d28`。`apply_exit=0` と `mark_in_list` が 1 以上である事を見る。
+3. mac200 の中から `remote-sign.mjs --mcp http://127.0.0.1:7391/mcp` で未登録製品を署名し、既存の `claude` の session から呼出しが通る事を確かめ、結果を #10 へ書く。
+4. 戻す時は `zsh ~/r10-entry-stage/r10-entry.sh rollback`。不可の回答なら `rm -rf ~/r10-entry-stage` で片付け、別 socket の案を作る。
+- branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
