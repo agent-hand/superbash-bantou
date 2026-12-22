@@ -112,7 +112,7 @@ function makeKeychain(dir, count = 1) {
   // 秘密を argv に載せないよう、security -i の stdin で渡す。
   const si = (line, what) => must(sh('security', ['-i'], { env: envOf(setupHome), input: `${line}\n` }), what);
   si(`create-keychain -p ${secret} ${keychain}`, 'create-keychain');
-  must(sh('security', ['set-keychain-settings', keychain], { env: envOf(setupHome) }), 'set-keychain-settings');
+  must(sh('security', ['set-keychain-settings', '-t', '600', keychain], { env: envOf(setupHome) }), 'set-keychain-settings');
   si(`unlock-keychain -p ${secret} ${keychain}`, 'unlock-keychain');
   const certs = [];
   for (let n = 0; n < count; n++) {
@@ -120,7 +120,7 @@ function makeKeychain(dir, count = 1) {
     si(`import ${c.p12} -f pkcs12 -k ${keychain} -P ${c.p12pw} -T /usr/bin/codesign`, 'import');
     certs.push(c);
   }
-  si(`set-key-partition-list -S apple-tool:,apple: -s -k ${secret} ${keychain}`, 'set-key-partition-list');
+  si(`set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ${secret} ${keychain}`, 'set-key-partition-list');
   must(sh('security', ['lock-keychain', keychain], { env: envOf(setupHome) }), 'lock-keychain');
   must(sh('security', ['list-keychains', '-d', 'user', '-s', keychain], { env: envOf(home) }), 'list-keychains');
   return { signing: { keychain, secretFile, helper: helperPath(), home }, secret, certs, setupHome };

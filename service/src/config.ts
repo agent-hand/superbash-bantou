@@ -78,6 +78,8 @@ function normalizeProject(id, p) {
     if (typeof u.manifest !== 'string' || !OUTPUT_NAME_RE.test(u.manifest) || u.manifest.includes('..') || !u.manifest.endsWith('.json')) bad(`${at}.manifest`);
     if (typeof u.target !== 'string' || !TARGET_RE.test(u.target)) bad(`${at}.target`);
     if (typeof u.url !== 'string' || !URL_RE.test(u.url.replaceAll('{version}', '0'))) bad(`${at}.url`);
+    // url は配る archive の名前で終わる（latest.json が、置いていない名前を指さないように）。
+    if (!new URL(u.url.replaceAll('{version}', '0')).pathname.endsWith(`/${u.archive}`)) bad(`${at}.url は archive の名前で終わる`);
     if (typeof u.publicKey !== 'string' || !/^[A-Za-z0-9+/=]{40,400}$/.test(u.publicKey)) bad(`${at}.publicKey`);
     if (u.notes !== undefined && (typeof u.notes !== 'string' || u.notes.length > 2000)) bad(`${at}.notes`);
     // 鍵と password は file の場所だけを登録する（値は設定に書かない）。

@@ -148,16 +148,18 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
   async function signTree(ctx) {
     if (platform !== 'darwin') throw new StageError('signing-key-unavailable', 'mac（darwin）でしか署名できない', { resumable: true });
     const plan = planOf(ctx.project);
-    let done = false;
+    let state;
     try {
       openKey(plan);
-      const state = await signUnlocked(ctx, plan);
-      done = true;
-      return state;
-    } finally {
-      // 成否に関わらず施錠する。署名が通っても施錠できなければ失敗にする（元の失敗は上書きしない）。
-      if (!closeKey(plan) && done) throw new StageError('signing-failed', '署名専用の keychain を施錠できない', { step: 'keychain-lock', resumable: true });
+      state = await signUnlocked(ctx, plan);
+    } catch (e) {
+      // 失敗しても施錠する。元の失敗は上書きしないが、施錠の失敗は捨てずに理由へ足す。
+      if (!closeKey(plan) && e instanceof StageError) e.message = `${e.message}（署名専用の keychain の施錠にも失敗）`;
+      throw e;
     }
+    // 署名が通っても、施錠できなければ失敗にする。
+    if (!closeKey(plan)) throw new StageError('signing-failed', '署名専用の keychain を施錠できない', { step: 'keychain-lock', resumable: true });
+    return state;
   }
 
   async function signUnlocked(ctx, plan) {

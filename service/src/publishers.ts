@@ -163,7 +163,7 @@ export function createPublishers({ backend, locate }) {
       return { distribution: { channel: plan.channel, reconciled: { release: 'present', assets: 'match' }, urls, ref } };
     },
 
-    /** Cask を照合し、違う時だけ書く。書いた後に読み戻し、最後に公開物を取り直して hash を照合する。 */
+    /** 公開物をすべて取り直して hash を照合し、全部が合ってから Cask を照合する（違う時だけ書き、書いた後に読み戻す）。 */
     async published(ctx) {
       const plan = planOf(ctx, 'cask-update-failed');
       const art = Array.isArray(ctx.job.artifacts) ? ctx.job.artifacts[0] : null;
@@ -174,6 +174,12 @@ export function createPublishers({ backend, locate }) {
       const want = renderCask(plan.cask.template, { version: ctx.job.version, sha256: art.sha256, url });
       const { repo, branch, path: file } = plan.cask;
       const o = { signal: ctx.signal };
+      // 公開物をすべて配布先から取り直し、検証済みの成果物と同じ hash かを確かめる（API の digest には頼らない）。
+      // Cask を書くのは全部が合った後（更新アセットが壊れたまま、Cask だけが新しい版を指す事を避ける）。
+      for (const x of [...ctx.job.artifacts.slice(1), art]) {
+        const g = await call('fetch-verify-failed', 'fetch', () => (plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${x.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, x.name, o)));
+        if (g !== x.sha256) throw new StageError('fetch-verify-failed', '公開物を取り直した hash が成果物と違う', { step: 'fetch-verify', resumable: false });
+      }
       const cur = await call('cask-update-failed', 'cask-read', () => backend.getFile(repo, branch, file, o));
       if (!cur || cur.content !== want) {
         await call('cask-update-failed', 'cask', () => backend.putFile(repo, branch, file, want, { sha: cur ? cur.sha : null, message: `${ctx.projectId} ${ctx.job.version}（${plan.channel}）` }, o));
@@ -181,14 +187,6 @@ export function createPublishers({ backend, locate }) {
         if (!now || now.content !== want) throw new StageError('cask-update-failed', '書いた Cask が読み戻しと違う', { step: 'cask-verify', resumable: true });
       }
       ctx.save({ distribution: { reconciled: { cask: 'match' } } });
-      // 先頭のほかの成果物（更新アセットなど）も、同じように取り直して照合する。
-      for (const x of ctx.job.artifacts.slice(1)) {
-        const g = await call('fetch-verify-failed', 'fetch', () => (plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${x.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, x.name, o)));
-        if (g !== x.sha256) throw new StageError('fetch-verify-failed', '公開物を取り直した hash が成果物と違う', { step: 'fetch-verify', resumable: false });
-      }
-      // 公開物を配布先から取り直し、検証済みの成果物と同じ hash かを確かめる（API の digest には頼らない）。
-      const got = await call('fetch-verify-failed', 'fetch', () => (plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${art.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, art.name, o)));
-      if (got !== art.sha256) throw new StageError('fetch-verify-failed', '公開物を取り直した hash が成果物と違う', { step: 'fetch-verify', resumable: false });
       return { distribution: { reconciled: { cask: 'match', fetch: 'match' } } };
     },
   };

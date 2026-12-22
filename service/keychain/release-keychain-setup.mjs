@@ -156,10 +156,10 @@ function setup(params, input = {}, log = () => {}) {
     fs.writeFileSync(L.secretFile, secret, { mode: 0o600, flag: 'wx' });
     created = true;
     step('create-keychain', `create-keychain -p ${secret} ${L.keychain}`);
-    step('set-keychain-settings', `set-keychain-settings ${L.keychain}`);
+    step('set-keychain-settings', `set-keychain-settings -t 600 ${L.keychain}`);
     step('unlock-keychain', `unlock-keychain -p ${secret} ${L.keychain}`);
     step('import', `import ${L.p12} -f pkcs12 -k ${L.keychain} -P ${pw} -T /usr/bin/codesign`);
-    step('set-key-partition-list', `set-key-partition-list -S apple-tool:,apple: -s -k ${secret} ${L.keychain}`);
+    step('set-key-partition-list', `set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ${secret} ${L.keychain}`);
     verifyIdentity(p, L);
     log('find-identity: 登録された指紋の identity が 1 件');
     if (!run(SECURITY, ['lock-keychain', L.keychain], { home: L.setupHome }).ok) throw fail('lock-keychain が失敗');

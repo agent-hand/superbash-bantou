@@ -153,6 +153,7 @@ test('梱包: 登録値の検査（apps・updater は dmg だけ。鍵は絶対 
       output(key, { apps: ['Demo.app', '../x.app'] }),
       output(key, { updater: { ...u, keyFile: 'relative.key' } }),
       output(key, { updater: { ...u, url: 'http://dist.example.invalid/x' } }),
+      output(key, { updater: { ...u, url: 'https://dist.example.invalid/v{version}/Other.app.tar.gz' } }),
       output(key, { updater: { ...u, archive: 'Demo.zip' } }),
       output(key, { updater: { ...u, publicKey: 'not base64!' } }),
     ]) assert.throws(() => make(out), ConfigError, JSON.stringify(out));

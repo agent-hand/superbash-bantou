@@ -84,6 +84,7 @@ function normalizeProject(id, p) {
     if (typeof u.manifest !== "string" || !OUTPUT_NAME_RE.test(u.manifest) || u.manifest.includes("..") || !u.manifest.endsWith(".json")) bad(`${at}.manifest`);
     if (typeof u.target !== "string" || !TARGET_RE.test(u.target)) bad(`${at}.target`);
     if (typeof u.url !== "string" || !URL_RE.test(u.url.replaceAll("{version}", "0"))) bad(`${at}.url`);
+    if (!new URL(u.url.replaceAll("{version}", "0")).pathname.endsWith(`/${u.archive}`)) bad(`${at}.url \u306F archive \u306E\u540D\u524D\u3067\u7D42\u308F\u308B`);
     if (typeof u.publicKey !== "string" || !/^[A-Za-z0-9+/=]{40,400}$/.test(u.publicKey)) bad(`${at}.publicKey`);
     if (u.notes !== void 0 && (typeof u.notes !== "string" || u.notes.length > 2e3)) bad(`${at}.notes`);
     updater = { archive: u.archive, manifest: u.manifest, target: u.target, url: u.url, publicKey: u.publicKey, notes: u.notes ?? "", keyFile: absPath(u.keyFile, `${at}.keyFile`), passwordFile: u.passwordFile === void 0 ? null : absPath(u.passwordFile, `${at}.passwordFile`) };
@@ -967,7 +968,7 @@ function createPublishers({ backend, locate }) {
       const ref = `ref_${crypto6.createHash("sha256").update(`${repo}@${tag}/${art.name}`).digest("hex").slice(0, 12)}`;
       return { distribution: { channel: plan.channel, reconciled: { release: "present", assets: "match" }, urls, ref } };
     },
-    /** Cask を照合し、違う時だけ書く。書いた後に読み戻し、最後に公開物を取り直して hash を照合する。 */
+    /** 公開物をすべて取り直して hash を照合し、全部が合ってから Cask を照合する（違う時だけ書き、書いた後に読み戻す）。 */
     async published(ctx) {
       const plan = planOf(ctx, "cask-update-failed");
       const art = Array.isArray(ctx.job.artifacts) ? ctx.job.artifacts[0] : null;
@@ -978,6 +979,10 @@ function createPublishers({ backend, locate }) {
       const want = renderCask(plan.cask.template, { version: ctx.job.version, sha256: art.sha256, url });
       const { repo, branch, path: file } = plan.cask;
       const o = { signal: ctx.signal };
+      for (const x of [...ctx.job.artifacts.slice(1), art]) {
+        const g = await call("fetch-verify-failed", "fetch", () => plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${x.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, x.name, o));
+        if (g !== x.sha256) throw new StageError("fetch-verify-failed", "\u516C\u958B\u7269\u3092\u53D6\u308A\u76F4\u3057\u305F hash \u304C\u6210\u679C\u7269\u3068\u9055\u3046", { step: "fetch-verify", resumable: false });
+      }
       const cur = await call("cask-update-failed", "cask-read", () => backend.getFile(repo, branch, file, o));
       if (!cur || cur.content !== want) {
         await call("cask-update-failed", "cask", () => backend.putFile(repo, branch, file, want, { sha: cur ? cur.sha : null, message: `${ctx.projectId} ${ctx.job.version}\uFF08${plan.channel}\uFF09` }, o));
@@ -985,12 +990,6 @@ function createPublishers({ backend, locate }) {
         if (!now || now.content !== want) throw new StageError("cask-update-failed", "\u66F8\u3044\u305F Cask \u304C\u8AAD\u307F\u623B\u3057\u3068\u9055\u3046", { step: "cask-verify", resumable: true });
       }
       ctx.save({ distribution: { reconciled: { cask: "match" } } });
-      for (const x of ctx.job.artifacts.slice(1)) {
-        const g = await call("fetch-verify-failed", "fetch", () => plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${x.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, x.name, o));
-        if (g !== x.sha256) throw new StageError("fetch-verify-failed", "\u516C\u958B\u7269\u3092\u53D6\u308A\u76F4\u3057\u305F hash \u304C\u6210\u679C\u7269\u3068\u9055\u3046", { step: "fetch-verify", resumable: false });
-      }
-      const got = await call("fetch-verify-failed", "fetch", () => plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${art.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, art.name, o));
-      if (got !== art.sha256) throw new StageError("fetch-verify-failed", "\u516C\u958B\u7269\u3092\u53D6\u308A\u76F4\u3057\u305F hash \u304C\u6210\u679C\u7269\u3068\u9055\u3046", { step: "fetch-verify", resumable: false });
       return { distribution: { reconciled: { cask: "match", fetch: "match" } } };
     }
   };
@@ -1644,15 +1643,16 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
   async function signTree(ctx) {
     if (platform !== "darwin") throw new StageError("signing-key-unavailable", "mac\uFF08darwin\uFF09\u3067\u3057\u304B\u7F72\u540D\u3067\u304D\u306A\u3044", { resumable: true });
     const plan = planOf2(ctx.project);
-    let done = false;
+    let state;
     try {
       openKey(plan);
-      const state = await signUnlocked(ctx, plan);
-      done = true;
-      return state;
-    } finally {
-      if (!closeKey(plan) && done) throw new StageError("signing-failed", "\u7F72\u540D\u5C02\u7528\u306E keychain \u3092\u65BD\u9320\u3067\u304D\u306A\u3044", { step: "keychain-lock", resumable: true });
+      state = await signUnlocked(ctx, plan);
+    } catch (e) {
+      if (!closeKey(plan) && e instanceof StageError) e.message = `${e.message}\uFF08\u7F72\u540D\u5C02\u7528\u306E keychain \u306E\u65BD\u9320\u306B\u3082\u5931\u6557\uFF09`;
+      throw e;
     }
+    if (!closeKey(plan)) throw new StageError("signing-failed", "\u7F72\u540D\u5C02\u7528\u306E keychain \u3092\u65BD\u9320\u3067\u304D\u306A\u3044", { step: "keychain-lock", resumable: true });
+    return state;
   }
   async function signUnlocked(ctx, plan) {
     const w = workOf(ctx);
