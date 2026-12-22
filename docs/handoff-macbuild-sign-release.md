@@ -186,3 +186,27 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
   4. 回答が出たら本番へ配置し（`docs/release-service-ops.md` の該当節）、結果を #10 へ書く。
 
 - 試験の補足（commit の前、手元。署名の実行系は手元の物で、mac200 の実機ではない）: `npm test` の 1 回目は tests 177 / pass 175 / fail 1 / skipped 1 だった（`tests/release-bundle.test.js:94` の dmg 梱包が dmg-verify の段で signature-mismatch）。同じ試験 file だけの再実行は 2 回とも 4 件 pass。その後の全体の再実行は tests 177 / pass 176 / fail 0 / skipped 1 で終了コード 0。1 回目の失敗の原因は未特定（再現していない）。失敗した job の dmg の mount が 1 つ残ったので手で外した。再 build した dist は検証に使った物と同じ（sha256 94372542…）。
+
+## 2026-12-23 追記 3: agent-hand/superbash#10 — 並行環境で app/dmg・実製品・拒否系は成功。現行入口 7391 への配置は未実施（判断待ち）
+
+- branch: `r10-remote-signing`。この節が最新。追記 2 の「未実施」のうち app-archive・dmg・実製品・一部の否定系はこの節で実施済み。
+- 実施内容:
+  - `ops/r10/r10-par.sh` を組み直した: socket 2 本（主体 `r10-lan` は入口 17394、`r10-lan-dmg` は入口 17396）、policy は `r10-lan` が zip・50MB・arm64、`r10-lan-dmg` が app の dmg・100MB・arm64。`projects` は本番の `bantou-desktop`・`jai-tui` の登録の写しで、権限は `r10-lan` の upload・verify だけ（配布の設定は写さない）。
+  - mini10 から `ops/r10/remote-sign.mjs --mcp` で通し 4 件・拒否系 4 件を実行し、成果物を手元の arm64 Mac で検証した。
+- 確認できた事実:
+  - 通し 4 件は終了コード 0、job は succeeded・verified=true: 未登録 app → zip（`job_T6CGD8RA620H`）、未登録 app → dmg（`job_BJQPRGH5V1X8`）、`jai-tui` 0.5.2 → tar.gz（`job_RY1MZ1PAB0Z1`）、`bantou-desktop` 0.1.124 → dmg・`bantou.app.tar.gz`・`.sig`・`latest.json`（`job_J5R0DJP931VT`）。取得した 7 file は応答・mini10・手元で sha256 が一致。
+  - 手元の検証: 署名された物は全て `codesign --verify --strict --deep` 終了コード 0、flags=runtime、Authority=bantou code signing、leaf の SHA-256 は `694940AF…72FA`（既存登録の指紋と一致）。dmg 2 個は `hdiutil verify` 終了コード 0。`jai-tui` は x86_64+arm64 で `--version` が `jai-tui 0.5.2 (de1aa975)`、Bantou の 2 app の Mach-O は全て arm64。`latest.json` の signature は `.sig` と一致。
+  - 拒否系 4 件は終了コード 1: arch 違い=`arch-mismatch`、Mach-O 無し=`archive-invalid`、上限超え=`upload-too-large`、許可外の種類=`kind-not-allowed`。
+  - 現行利用入口は mac200 の `127.0.0.1:7391`（LaunchDaemon `io.agent-hand.superbash-release`、user `test`、socket `remote.sock`・主体 `r4-remote`）。本番の config に `policies` は無い。`remote.sock` へ接続できるのは `test` と `_sbrelease` だけ。未完了 job 0 件、7391・8443 の確立済み接続 0 件（読み取りの時点）。`claude` 2.1.353 は入口の起動し直しの後も同じ session で呼出しが通った（一時入口での実測）。
+- 変更ファイル: `ops/r10/r10-par.sh`、この文書。
+- 未実施・未検証:
+  - 本番への配置（同じ MCP URL 7391 で release の未登録製品を受ける事）。本番の service・入口・設定・鍵・証明書は変えていない。入れ替えと rollback の script は未作成。
+  - Bantou の app の起動、dmg からの install、updater での更新の実動。実製品の配布。
+  - 実機の否定系の残り（証明書が違う受け渡し口、期限切れ、使用済み token）。
+  - 再起動後の動作（OS 再起動・logout はしていない）。
+- 阻害要因: `policies` を足す先の判断が未着（sam へ送信済み、#10 のコメントにも記載）。(a) `r4-remote` へ足す案は `docs/release-service-ops.md` 7 節と `ops/r10/r10-config.cjs` の拒否から外れる。(b) 入口 7391 の socket を別 socket へ替える案は plist の変更が要り、user `test` が mode 600 の socket へ届くかは未確認。`ops/r10/r10-lan.sh` は別 socket の追加が前提で、入口の plist を触らないので、どちらの案にもそのままでは使えない。
+- 再開手順:
+  1. sam の返信と #10 のコメントで (a)(b) の判断を読む。
+  2. 判断に沿って、本番の入れ替えと rollback の script を作る（控える物: 本番の package・入口の tgz・`etc/config.json`・plist。入れ替えの前に未完了 job 0 件と確立済み接続 0 件を確かめる）。
+  3. 入れ替え → 7391 から未登録製品の通し 1 件と登録済み製品の verify 1 件 → 失敗したら rollback。結果を #10 へ書く。
+  4. 並行環境をもう一度使うなら: 候補 tgz を mac200 の `~/r10-par-stage/` へ置いて展開し、`zsh r10-par.sh up` → 試験 → `zsh r10-par.sh down`。
