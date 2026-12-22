@@ -21,11 +21,20 @@ const must = (r, what) => assert.equal(r.status, 0, `${what}: ${r.stderr}`);
 const sha = (buf, alg) => crypto.createHash(alg).update(buf).digest('hex').toUpperCase();
 
 /** 合成の自己署名の code 署名の証明書の p12（password は file で渡す）。 */
-function makeP12(dir, name, password) {
+function makeP12(dir, name, password, { expired = false } = {}) {
   const f = (ext) => path.join(dir, `${name}.${ext}`);
   fs.writeFileSync(f('cnf'), `[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=setup test ${name}\n[v3]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n`);
   fs.writeFileSync(f('pw'), `${password}\n`, { mode: 0o600 });
-  must(sh('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', f('key'), '-out', f('pem'), '-days', '2', '-config', f('cnf')]), 'openssl req');
+  if (!expired) {
+    must(sh('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', f('key'), '-out', f('pem'), '-days', '2', '-config', f('cnf')]), 'openssl req');
+  } else {
+    // 有効期間が過去の証明書。req の -days は負の値で期限切れにならないので、ca の -startdate / -enddate で自己署名する。
+    must(sh('/usr/bin/openssl', ['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', f('key'), '-out', f('csr'), '-config', f('cnf')]), 'openssl req -new');
+    fs.writeFileSync(f('ca'), `[ca]\ndefault_ca=c\n[c]\ndatabase=${f('idx')}\nnew_certs_dir=${dir}\nserial=${f('ser')}\ndefault_md=sha256\npolicy=pol\nx509_extensions=v3\n[pol]\ncommonName=supplied\n[v3]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n`);
+    fs.writeFileSync(f('idx'), '');
+    fs.writeFileSync(f('ser'), '01\n');
+    must(sh('/usr/bin/openssl', ['ca', '-batch', '-selfsign', '-notext', '-config', f('ca'), '-keyfile', f('key'), '-in', f('csr'), '-out', f('pem'), '-startdate', '20200101000000Z', '-enddate', '20200102000000Z']), 'openssl ca');
+  }
   must(sh('/usr/bin/openssl', ['pkcs12', '-export', '-inkey', f('key'), '-in', f('pem'), '-out', f('p12'), '-passout', `file:${f('pw')}`, '-name', `setup test ${name}`]), 'openssl pkcs12');
   const der = new crypto.X509Certificate(fs.readFileSync(f('pem'))).raw;
   return { p12: fs.readFileSync(f('p12')), password, certSha1: sha(der, 'sha1'), certSha256: sha(der, 'sha256') };
@@ -132,5 +141,18 @@ test('setup: 誤った password・登録と違う p12・壊れた p12 は、作�
     }
     // 失敗の後、正しい入力でやり直せる。
     assert.equal(mod.setup(params(c, 's1'), { p12: c.p12, password: c.password }).state, 'created');
+  });
+});
+
+test('setup: 有効期間の外の証明書は、作りかけを消して止まる', MAC, async () => {
+  await withFixture(async ({ dir, params, mod }) => {
+    const c = makeP12(dir, 'old', 'pw-old', { expired: true });
+    const p = params(c, 's-old');
+    assert.throws(() => mod.setup(p, { p12: c.p12, password: c.password }), /証明書が有効期間の外/);
+    const L = mod.layout(p.signingDir);
+    for (const f of [L.keychain, L.secretFile, L.p12]) assert.equal(fs.existsSync(f), false, `${path.basename(f)} が残っている`);
+    // 期限切れで止まった後、有効な証明書の登録で同じ場所にやり直せる。
+    const ok = makeP12(dir, 'new', 'pw-new');
+    assert.equal(mod.setup(params(ok, 's-old'), { p12: ok.p12, password: ok.password }).state, 'created');
   });
 });
