@@ -135,6 +135,8 @@ test('codesign の argv: flag は元の署名から引き継ぎ、identity に�
   for (const args of [codesign.signArgs('/x/A.app', { identity: FAKE.identity }), offline]) {
     assert.equal(args.includes('--options'), false, 'hardened runtime を無条件に付けない');
   }
+  assert.deepEqual(codesign.signArgs('/x/t', { runtime: true }), ['--force', '--sign', '-', preserve, '--options', 'runtime', '/x/t']);
+  assert.equal(codesign.signArgs('/x/t', { runtime: false }).includes('--options'), false);
 });
 
 // 親の環境: 生の署名・公証・updater の変数（偽の値）と、設定が名前で指す変数。

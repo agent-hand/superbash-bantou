@@ -7,7 +7,7 @@ import path from 'node:path';
 export const KINDS = Object.freeze(['app-archive', 'cli-archive', 'source-archive']);
 export const PERMS = Object.freeze(['upload', 'verify', 'publish']);
 export const METHODS = Object.freeze(['adhoc', 'self-signed', 'developer-id']);
-export const FORMATS = Object.freeze(['zip', 'dmg']);
+export const FORMATS = Object.freeze(['zip', 'dmg', 'tar.gz']);
 
 const OUTPUT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
 const VOLUME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,26}$/;
@@ -35,6 +35,7 @@ function normalizeProject(id, p) {
   if (!isObj(p)) bad(`projects.${id}`);
   if (!Array.isArray(p.kinds) || p.kinds.length === 0 || p.kinds.some((k) => !KINDS.includes(k))) bad(`projects.${id}.kinds`);
   if (!isObj(p.signing) || !METHODS.includes(p.signing.method)) bad(`projects.${id}.signing.method は ${METHODS.join('・')} のどれか`);
+  if (p.signing.runtime !== undefined && typeof p.signing.runtime !== 'boolean') bad(`projects.${id}.signing.runtime は真偽値`);
   const grants = {};
   for (const [who, perms] of Object.entries(isObj(p.grants) ? p.grants : {})) {
     if (!PRINCIPAL_RE.test(who)) bad(`projects.${id}.grants の主体 ${JSON.stringify(who)}`);
@@ -46,6 +47,7 @@ function normalizeProject(id, p) {
   const format = o.format ?? 'zip';
   if (!FORMATS.includes(format)) bad(`projects.${id}.output.format は ${FORMATS.join('・')} のどれか`);
   if (format === 'dmg' && p.kinds.some((k) => k !== 'app-archive')) bad(`projects.${id}.output.format: dmg は app-archive だけ`);
+  if (format === 'tar.gz' && p.kinds.some((k) => k !== 'cli-archive')) bad(`projects.${id}.output.format: tar.gz は cli-archive だけ`);
   if (o.name !== undefined && (typeof o.name !== 'string' || !OUTPUT_NAME_RE.test(o.name.replaceAll('{version}', '0')) || o.name.includes('..') || !o.name.endsWith(`.${format}`))) bad(`projects.${id}.output.name`);
   if (o.volumeName !== undefined && (typeof o.volumeName !== 'string' || !VOLUME_RE.test(o.volumeName))) bad(`projects.${id}.output.volumeName`);
   const d = isObj(p.distribution) ? p.distribution : {};
