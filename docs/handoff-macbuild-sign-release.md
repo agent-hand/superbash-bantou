@@ -128,3 +128,29 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 - ローカルの実装・自動テスト・配布対象の確認まで実施済み。実在の identity による署名、実際の GitHub release 作成、リモートからの転送は未検証。stage・commit・push・公開は行っていない。次に実環境検証へ進む場合は、対象と実行許可を確認してから行う。
 - 実在の identity・repo は使わない。公開・push・release の実行は行っていない。
 - 進捗の handoff 更新は依頼どおり 10 ターン時と 18 ターン時に行う。省略された履歴があり通算の正確な位置は不明なため、このチェックポイント以降の応答を起点に数え直し、10・18 ターンで更新する。
+
+## 2026-12-23 追記: agent-hand/superbash#10（事前登録なし・Git なしの遠隔署名。MCP 制御＋HTTP 自動転送）— 未完了
+
+この節が #10 の最新の状態。上の節はそれより前の記録で、そのまま残す。
+
+- 対象: repo agent-hand/superbash-bantou、branch `r10-remote-signing`（作業元の worktree は superbash の `.scratch/r20/wt-r10`）。commit は `c7ffd20` → `93acfdd`（配置 script と手順）→ `3a378b8`（証明書を応答に載せる）で、push 済み。
+- 実施内容:
+  - service: 受け渡し口の TLS を service が終端する設定の時、prepare-upload・prepare-download の応答に `tls`（`cert_pem`・`cert_sha256`）を載せる（`service/src/core.ts`）。
+  - 呼び出し元 `ops/r10/remote-sign.mjs`: 受け渡し先の host を MCP の接続先と同じ host に固定。応答の証明書 1 枚に固定して PUT/GET。取得は一時名へ書き、照合の後にだけ正の名前へ置く。同名の file があれば消さずに失敗で終える。
+  - 配置 script `ops/r10/r10-lan.sh`・`ops/r10/r10-config.cjs`（apply・rollback・status、設定値の検査）。
+  - 文書: `docs/release-service.md` 3.1・3.4、`docs/release-service-ops.md`。試験: `tests/release-daemon.test.js` に証明書の試験を追加。
+- 検証の実施結果（すべて手元。署名の実行系は偽物で、実物の codesign の検証ではない）:
+  - `npm test`（`3a378b8` の内容）: tests 177 / pass 176 / fail 0 / skipped 1。
+  - MCP 経由の通し（superbash の `.scratch/r20/mcp-e2e.cjs`）: 合格。`--cacert` なしで 受付 → PUT → submit(verify) → status → prepare-download → GET → SHA-256 照合。同名 file の拒否も合格。
+  - 証明書の固定の拒否系（`.scratch/r20` の pin-neg）: NG 0 件。独立試験（`.scratch/r20/indep-test/`）: 10 件 PASS。
+- 未実施・未検証:
+  - 署名用 Mac（mac200）への配置。`r10-lan.sh` は mac200 で一度も実行していない（apply・rollback の実動は未検証）。
+  - 別端末（mini10）からの実接続、実物の identity での署名、`codesign` の検証。
+  - mac200 の設定変更・OS 再起動・logout・本番環境の変更はしていない。
+- 阻害要因: #10 に書いた疑問 Q1〜Q4 の回答が未着（Q1 証明書を応答に載せて固定する案の採否、Q2 どの既存 LAN 入口へ葉を足すか、Q3 認証なしの LAN の主体へ本物の identity を許すか、Q4 適用の許可と順序）。回答まで mac200 は変えない。
+- 再開手順:
+  1. agent-hand/superbash#10 のコメントと sam の返信で Q1〜Q4 の回答を読む。
+  2. 回答に沿って `r10-lan.sh` の params を作る（`docs/release-service-ops.md` の該当節）。
+  3. mac200 で未完了 job が無い事を確かめて `r10-lan.sh apply <tgz の sha256>`、`status` で確認。
+  4. mini10 から既存の MCP URL だけで `remote-sign.mjs` を実行し、SHA-256 の一致・`codesign` の検証・拒否系（別主体・期限切れ・使用済み token）を確かめる。
+  5. `r10-lan.sh rollback` の実動を 1 回確かめ、結果を #10 へ書く。
