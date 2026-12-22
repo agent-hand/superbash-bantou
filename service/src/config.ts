@@ -11,6 +11,12 @@ export const FORMATS = Object.freeze(['zip', 'dmg', 'tar.gz']);
 
 const OUTPUT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
 const VOLUME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,26}$/;
+const APP_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}\.app$/;
+const TARGET_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const URL_RE = /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._~\/+-]*$/;
+
+const SHA1_RE = /^[0-9A-Fa-f]{40}$/;
+const SHA256_RE = /^[0-9A-Fa-f]{64}$/;
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const PRINCIPAL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -36,6 +42,13 @@ function normalizeProject(id, p) {
   if (!Array.isArray(p.kinds) || p.kinds.length === 0 || p.kinds.some((k) => !KINDS.includes(k))) bad(`projects.${id}.kinds`);
   if (!isObj(p.signing) || !METHODS.includes(p.signing.method)) bad(`projects.${id}.signing.method は ${METHODS.join('・')} のどれか`);
   if (p.signing.runtime !== undefined && typeof p.signing.runtime !== 'boolean') bad(`projects.${id}.signing.runtime は真偽値`);
+  // 鍵を使う方式の identity は、証明書の指紋で決める（SHA-1 で選び、署名した物の leaf を SHA-256 で照合する）。
+  const signing = { ...p.signing };
+  for (const [key, re] of [['certSha1', SHA1_RE], ['certSha256', SHA256_RE]]) {
+    if (signing[key] === undefined) continue;
+    if (typeof signing[key] !== 'string' || !re.test(signing[key])) bad(`projects.${id}.signing.${key} は hex の指紋`);
+    signing[key] = key === 'certSha1' ? signing[key].toUpperCase() : signing[key].toLowerCase();
+  }
   const grants = {};
   for (const [who, perms] of Object.entries(isObj(p.grants) ? p.grants : {})) {
     if (!PRINCIPAL_RE.test(who)) bad(`projects.${id}.grants の主体 ${JSON.stringify(who)}`);
@@ -50,6 +63,28 @@ function normalizeProject(id, p) {
   if (format === 'tar.gz' && p.kinds.some((k) => k !== 'cli-archive')) bad(`projects.${id}.output.format: tar.gz は cli-archive だけ`);
   if (o.name !== undefined && (typeof o.name !== 'string' || !OUTPUT_NAME_RE.test(o.name.replaceAll('{version}', '0')) || o.name.includes('..') || !o.name.endsWith(`.${format}`))) bad(`projects.${id}.output.name`);
   if (o.volumeName !== undefined && (typeof o.volumeName !== 'string' || !VOLUME_RE.test(o.volumeName))) bad(`projects.${id}.output.volumeName`);
+  // 複数の app を 1 つの dmg に入れる製品（先頭が主 app）と、Tauri updater の更新アセット。どちらも dmg だけ。
+  let apps = null;
+  if (o.apps !== undefined) {
+    if (format !== 'dmg' || !Array.isArray(o.apps) || o.apps.length < 2 || o.apps.length > 8 || o.apps.some((a) => typeof a !== 'string' || !APP_RE.test(a)) || new Set(o.apps.map((a) => a.toLowerCase())).size !== o.apps.length) bad(`projects.${id}.output.apps`);
+    apps = [...o.apps];
+  }
+  let updater = null;
+  if (o.updater !== undefined) {
+    const u = o.updater;
+    const at = `projects.${id}.output.updater`;
+    if (format !== 'dmg' || !isObj(u)) bad(at);
+    if (typeof u.archive !== 'string' || !OUTPUT_NAME_RE.test(u.archive) || u.archive.includes('..') || !u.archive.endsWith('.app.tar.gz')) bad(`${at}.archive`);
+    if (typeof u.manifest !== 'string' || !OUTPUT_NAME_RE.test(u.manifest) || u.manifest.includes('..') || !u.manifest.endsWith('.json')) bad(`${at}.manifest`);
+    if (typeof u.target !== 'string' || !TARGET_RE.test(u.target)) bad(`${at}.target`);
+    if (typeof u.url !== 'string' || !URL_RE.test(u.url.replaceAll('{version}', '0'))) bad(`${at}.url`);
+    // url は配る archive の名前で終わる（latest.json が、置いていない名前を指さないように）。
+    if (!new URL(u.url.replaceAll('{version}', '0')).pathname.endsWith(`/${u.archive}`)) bad(`${at}.url は archive の名前で終わる`);
+    if (typeof u.publicKey !== 'string' || !/^[A-Za-z0-9+/=]{40,400}$/.test(u.publicKey)) bad(`${at}.publicKey`);
+    if (u.notes !== undefined && (typeof u.notes !== 'string' || u.notes.length > 2000)) bad(`${at}.notes`);
+    // 鍵と password は file の場所だけを登録する（値は設定に書かない）。
+    updater = { archive: u.archive, manifest: u.manifest, target: u.target, url: u.url, publicKey: u.publicKey, notes: u.notes ?? '', keyFile: absPath(u.keyFile, `${at}.keyFile`), passwordFile: u.passwordFile === undefined ? null : absPath(u.passwordFile, `${at}.passwordFile`) };
+  }
   const d = isObj(p.distribution) ? p.distribution : {};
   const visibility = d.visibility ?? 'private';
   if (visibility !== 'public' && visibility !== 'private') bad(`projects.${id}.distribution.visibility`);
@@ -59,10 +94,22 @@ function normalizeProject(id, p) {
     kinds: [...p.kinds],
     maxBytes: posInt(p.maxBytes, `projects.${id}.maxBytes`),
     arch: Array.isArray(p.arch) ? [...p.arch] : null,
-    signing: { ...p.signing },
-    output: { format, name: o.name ?? null, volumeName: o.volumeName ?? null },
+    signing,
+    output: { format, name: o.name ?? null, volumeName: o.volumeName ?? null, ...(apps ? { apps } : {}), ...(updater ? { updater } : {}) },
     grants,
     distribution: { ...d, channel: typeof d.channel === 'string' ? d.channel : 'verification', visibility, returnUrls },
+  };
+}
+
+/** 署名専用の keychain（file 型）の置き場。管理設定にだけ書く（要求・入口の引数からは受けない）。 */
+function normalizeSigning(s) {
+  if (s === undefined || s === null) return null;
+  if (!isObj(s)) bad('signing');
+  return {
+    keychain: absPath(s.keychain, 'signing.keychain'),
+    secretFile: absPath(s.secretFile, 'signing.secretFile'),
+    helper: absPath(s.helper, 'signing.helper'),
+    home: absPath(s.home, 'signing.home'),
   };
 }
 
@@ -90,7 +137,7 @@ export function normalizeConfig(raw) {
   };
   const projects = {};
   for (const [id, p] of Object.entries(isObj(raw.projects) ? raw.projects : {})) projects[id] = normalizeProject(id, p);
-  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), projects };
+  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), signing: normalizeSigning(raw.signing), projects };
 }
 
 /** 管理設定を読む。ほかの user が書ける file は読まない。 */
@@ -109,7 +156,31 @@ export function loadConfig(file) {
   } catch {
     bad('JSON でない');
   }
-  return normalizeConfig(raw);
+  const config = normalizeConfig(raw);
+  if (config.signing) checkHelper(config.signing.helper);
+  return config;
+}
+
+/**
+ * 解錠の helper は、root の持ち物で、symlink でなく、ほかの user が書けない事（置いてある dir から / までの祖先も同じ。途中の dir を差し替えられないように）。
+ * setup の入口と同じ条件を、サービスが設定を読む時にも見る。
+ */
+export function checkHelper(helper) {
+  if (!path.isAbsolute(helper) || helper.endsWith('/') || path.normalize(helper) !== helper) bad('signing.helper は正規の絶対 path');
+  const targets = [[helper, false]];
+  for (let d = path.dirname(helper); ; d = path.dirname(d)) {
+    targets.push([d, true]);
+    if (d === path.dirname(d)) break;
+  }
+  for (const [f, dir] of targets) {
+    let st;
+    try {
+      st = fs.lstatSync(f);
+    } catch {
+      bad('signing.helper が無い');
+    }
+    if (st.isSymbolicLink() || (dir ? !st.isDirectory() : !st.isFile()) || st.uid !== 0 || (st.mode & 0o022) !== 0) bad('signing.helper が root の持ち物でないか、ほかの user が書ける');
+  }
 }
 
 /** 受け渡し先が HTTPS で登録されているか。 */

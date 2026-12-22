@@ -96,7 +96,7 @@ test('公開: prerelease に 1 回だけ置き、検証用の branch の Cask �
     const ex = createPublishers({ backend, locate: s.locate });
     await s.run(ex, 'publishing');
     await s.run(ex, 'published');
-    assert.deepEqual(log, ['create', 'upload', 'put:verification', 'fetch']);
+    assert.deepEqual(log, ['create', 'upload', 'fetch', 'put:verification']);
     assert.equal(backend.state.releases['acme/demo@v1.2.3-verify'].prerelease, true);
     assert.deepEqual(s.job.distribution.reconciled, { release: 'present', assets: 'match', cask: 'match', fetch: 'match' });
     assert.deepEqual(s.job.distribution.urls, [`https://dist.example.invalid/acme/demo/v1.2.3-verify/${s.name}`]);
@@ -107,7 +107,7 @@ test('公開: prerelease に 1 回だけ置き、検証用の branch の Cask �
     await s.run(ex, 'publishing');
     await s.run(ex, 'published');
     // やり直しで増えるのは、取り直しての照合（読み取り）だけ
-    assert.deepEqual(log, ['create', 'upload', 'put:verification', 'fetch', 'fetch']);
+    assert.deepEqual(log, ['create', 'upload', 'fetch', 'put:verification', 'fetch']);
   } finally {
     rmTmp(s.dir);
   }
@@ -173,7 +173,7 @@ test('公開: 資格の不足はそのまま止め、配置の前に Cask は書
   }
 });
 
-test('公開: 取り直した hash が違えば fetch-verify-failed で止まり、Cask の照合は残る', async () => {
+test('公開: 取り直した hash が違えば fetch-verify-failed で止まり、Cask は書かない', async () => {
   const s = setup();
   const log = [];
   try {
@@ -182,7 +182,10 @@ test('公開: 取り直した hash が違えば fetch-verify-failed で止まり
     await s.run(ex, 'publishing');
     backend.state.fetched = sha('tampered');
     await fails(s.run(ex, 'published'), 'fetch-verify-failed', 'fetch-verify', false);
-    assert.deepEqual(s.job.distribution.reconciled, { release: 'present', assets: 'match', cask: 'match' });
+    assert.deepEqual(s.job.distribution.reconciled, { release: 'present', assets: 'match' });
+    // 照合が通らないうちは Cask に触れない
+    assert.equal(log.some((x) => x.startsWith('put:')), false);
+    assert.equal(Object.keys(backend.state.files).some((k) => k.includes('Casks/')), false);
   } finally {
     rmTmp(s.dir);
   }

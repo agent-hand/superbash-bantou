@@ -937,7 +937,7 @@ var info = defineCommand({
 
 // tools/macbuild/src/lib/sign.ts
 import fs7 from "node:fs";
-import path5 from "node:path";
+import path6 from "node:path";
 
 // tools/macbuild/src/lib/codesign.ts
 var codesign_exports = {};
@@ -945,13 +945,17 @@ __export(codesign_exports, {
   CODESIGN: () => CODESIGN,
   PRESERVE: () => PRESERVE,
   describe: () => describe,
+  leafSha256: () => leafSha256,
   parseDescribe: () => parseDescribe,
   sign: () => sign,
   signArgs: () => signArgs,
   verify: () => verify,
   verifyArgs: () => verifyArgs
 });
+import crypto from "node:crypto";
 import fs6 from "node:fs";
+import os3 from "node:os";
+import path5 from "node:path";
 var CODESIGN = "codesign";
 var TIMEOUT = 10 * 6e4;
 var PRESERVE = "--preserve-metadata=entitlements,flags,runtime";
@@ -967,12 +971,13 @@ function isDir(p) {
     return false;
   }
 }
-function signArgs(target, { identity, entitlements, noTimestamp, runtime, preserve = true } = {}) {
+function signArgs(target, { identity, entitlements, noTimestamp, runtime, keychain, preserve = true } = {}) {
   const id = identity || "-";
   const args5 = ["--force", "--sign", id];
   if (preserve) args5.push(PRESERVE);
   if (runtime === true) args5.push("--options", "runtime");
   if (id !== "-") args5.push(noTimestamp ? "--timestamp=none" : "--timestamp");
+  if (id !== "-" && keychain) args5.push("--keychain", keychain);
   if (entitlements) args5.push("--entitlements", entitlements);
   args5.push(target);
   return args5;
@@ -1014,15 +1019,28 @@ function describe(target, { env } = {}) {
   return parseDescribe(`${r.stderr}
 ${r.stdout}`);
 }
+function leafSha256(target, { env, dir } = {}) {
+  let base = null;
+  try {
+    base = fs6.mkdtempSync(path5.join(dir ?? os3.tmpdir(), "leaf-"));
+    const r = runSync(CODESIGN, ["-d", `--extract-certificates=${path5.join(base, "c")}`, target], { env, timeout: 6e4 });
+    if (!r.ok) return null;
+    return crypto.createHash("sha256").update(fs6.readFileSync(path5.join(base, "c0"))).digest("hex");
+  } catch {
+    return null;
+  } finally {
+    if (base) fs6.rmSync(base, { recursive: true, force: true });
+  }
+}
 
 // tools/macbuild/src/lib/sign.ts
 function signArtifact(values, { env = process.env, cwd = process.cwd(), stderr = process.stderr, tool = codesign_exports } = {}) {
   if (process.platform !== "darwin") throw new EnvError("mac\uFF08darwin\uFF09\u3067\u3057\u304B\u52D5\u304B\u306A\u3044");
-  const target = path5.resolve(cwd, values.path);
+  const target = path6.resolve(cwd, values.path);
   if (!fs7.existsSync(target)) throw new UsageError(`\u7F72\u540D\u3059\u308B\u7269\u304C\u7121\u3044: ${target}`);
   let entitlements = null;
   if (values.entitlements) {
-    entitlements = path5.resolve(cwd, values.entitlements);
+    entitlements = path6.resolve(cwd, values.entitlements);
     if (!fs7.existsSync(entitlements)) throw new UsageError(`entitlements \u306E file \u304C\u7121\u3044: ${entitlements}`);
   }
   const config = loadConfig({ env, cwd });
@@ -1072,15 +1090,15 @@ var sign2 = defineCommand({
 
 // tools/macbuild/src/lib/tauri.ts
 import fs8 from "node:fs";
-import os3 from "node:os";
-import path6 from "node:path";
+import os4 from "node:os";
+import path7 from "node:path";
 var LOG_TAIL_LINES = 40;
 function findTauriCli(project, env = process.env) {
   let dir = project;
   for (; ; ) {
-    const bin = path6.join(dir, "node_modules", ".bin", "tauri");
-    if (isExecutableFile(bin)) return { cmd: bin, args: [], label: path6.relative(project, bin) || bin };
-    const parent = path6.dirname(dir);
+    const bin = path7.join(dir, "node_modules", ".bin", "tauri");
+    if (isExecutableFile(bin)) return { cmd: bin, args: [], label: path7.relative(project, bin) || bin };
+    const parent = path7.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
@@ -1176,11 +1194,11 @@ function finishedCollector() {
   };
 }
 function scanBundleDir({ project, targetDir, target, debug, since }) {
-  const base = targetDir || path6.join(project, "src-tauri", "target");
-  const root = path6.join(base, ...target ? [target] : [], debug ? "debug" : "release", "bundle");
+  const base = targetDir || path7.join(project, "src-tauri", "target");
+  const root = path7.join(base, ...target ? [target] : [], debug ? "debug" : "release", "bundle");
   const found = [];
   for (const sub of ["macos", "dmg"]) {
-    const dir = path6.join(root, sub);
+    const dir = path7.join(root, sub);
     let names = [];
     try {
       names = fs8.readdirSync(dir);
@@ -1188,7 +1206,7 @@ function scanBundleDir({ project, targetDir, target, debug, since }) {
       continue;
     }
     for (const name of names) {
-      const p = path6.join(dir, name);
+      const p = path7.join(dir, name);
       try {
         if (fs8.statSync(p).mtimeMs >= since - 1e3) found.push(p);
       } catch {
@@ -1213,7 +1231,7 @@ async function build(values, { stderr = process.stderr, env = process.env, cwd =
 `);
   const started = Date.now();
   if (process.platform !== "darwin") throw new EnvError("mac\uFF08darwin\uFF09\u3067\u3057\u304B\u52D5\u304B\u306A\u3044");
-  const project = path6.resolve(cwd, values.project);
+  const project = path7.resolve(cwd, values.project);
   if (!fs8.existsSync(project) || !fs8.statSync(project).isDirectory()) {
     throw new UsageError(`project \u306E dir \u304C\u7121\u3044: ${project}`);
   }
@@ -1235,7 +1253,7 @@ async function build(values, { stderr = process.stderr, env = process.env, cwd =
     }
     if (!st || !st.isFile()) throw new EnvError("\u8A2D\u5B9A\u306E updater \u306E\u9375\u306E file \u304C\u7121\u3044");
   }
-  const targetDir = values.targetDir ? path6.resolve(cwd, values.targetDir) : env.CARGO_TARGET_DIR || null;
+  const targetDir = values.targetDir ? path7.resolve(cwd, values.targetDir) : env.CARGO_TARGET_DIR || null;
   const childEnv = tauriEnv(config, { baseEnv: env, targetDir });
   const args5 = tauriArgs(values);
   try {
@@ -1263,12 +1281,12 @@ async function build(values, { stderr = process.stderr, env = process.env, cwd =
   const onSignal = (sig) => {
     if (child && child.exitCode === null) child.kill(sig);
     held.release();
-    process.exit(128 + (os3.constants.signals[sig] || 0));
+    process.exit(128 + (os4.constants.signals[sig] || 0));
   };
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
   for (const s of signals) process.on(s, onSignal);
   process.on("exit", held.release);
-  const logPath = path6.join(config.logDir, `tauri-${stamp(new Date(started))}-${process.pid}.log`);
+  const logPath = path7.join(config.logDir, `tauri-${stamp(new Date(started))}-${process.pid}.log`);
   const finished = finishedCollector();
   try {
     say(`lock \u3092\u53D6\u3063\u305F: ${held.path}`);
@@ -1389,7 +1407,7 @@ import { pipeline as pipeline2 } from "node:stream/promises";
 
 // tools/macbuild/src/lib/app-zip.ts
 import fs9 from "node:fs";
-import path7 from "node:path";
+import path8 from "node:path";
 import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createInflateRaw, createDeflateRaw } from "node:zlib";
@@ -1468,6 +1486,8 @@ function listZip(file, maxBytes, layout = "app") {
     let at = centralAt;
     let expanded = 0;
     let root = null;
+    const roots = [];
+    const isAppName = (t) => t.endsWith(".app") && t !== ".app";
     for (let i = 0; i < count; i++) {
       const h = readAt(fd, 46, at, size);
       if (h.readUInt32LE(0) !== 33639248) throw invalid("central header");
@@ -1494,7 +1514,8 @@ function listZip(file, maxBytes, layout = "app") {
       if (names.has(canonical)) throw invalid("\u540D\u524D\u304C\u91CD\u8907\u3057\u3066\u3044\u308B");
       names.set(canonical, entry.dir);
       const top = entry.parts[0];
-      if (layout === "app" && (!top.endsWith(".app") || top === ".app") || root !== null && root !== top || entry.parts.length === 1 && !entry.dir) throw invalid(layout === "app" ? "\u9802\u306F 1 \u3064\u306E Name.app/" : "\u9802\u306F 1 \u3064\u306E dir");
+      if (layout === "apps" ? !isAppName(top) || entry.parts.length === 1 && !entry.dir : layout === "app" && !isAppName(top) || root !== null && root !== top || entry.parts.length === 1 && !entry.dir) throw invalid(layout === "app" ? "\u9802\u306F 1 \u3064\u306E Name.app/" : layout === "apps" ? "\u9802\u306F Name.app/ \u3060\u3051" : "\u9802\u306F 1 \u3064\u306E dir");
+      if (!roots.includes(top)) roots.push(top);
       root = top;
       expanded += length;
       if (expanded > maxBytes) throw invalid("\u5C55\u958B\u5F8C\u306E\u5927\u304D\u3055\u306E\u4E0A\u9650\u3092\u8D85\u3048\u305F");
@@ -1520,7 +1541,7 @@ function listZip(file, maxBytes, layout = "app") {
     for (let i = 1; i < ranges.length; i++) {
       if (ranges[i].localAt < ranges[i - 1].dataAt + ranges[i - 1].compressed) throw invalid("payload \u306E\u7BC4\u56F2\u304C\u91CD\u306A\u308B");
     }
-    return { root, entries };
+    return { root: roots[0] ?? root, roots, entries };
   } finally {
     fs9.closeSync(fd);
   }
@@ -1528,9 +1549,9 @@ function listZip(file, maxBytes, layout = "app") {
 async function inspectZip(file, { maxBytes = 4 * 1024 ** 3, destination, layout = "app" } = {}) {
   const archive = listZip(file, maxBytes, layout);
   for (const entry of archive.entries) {
-    const target = destination ? path7.resolve(destination, ...entry.parts) : null;
-    if (target && !target.startsWith(path7.resolve(destination) + path7.sep)) throw invalid("\u5C55\u958B\u5148\u306E\u5916");
-    if (target) fs9.mkdirSync(entry.dir ? target : path7.dirname(target), { recursive: true, mode: 448 });
+    const target = destination ? path8.resolve(destination, ...entry.parts) : null;
+    if (target && !target.startsWith(path8.resolve(destination) + path8.sep)) throw invalid("\u5C55\u958B\u5148\u306E\u5916");
+    if (target) fs9.mkdirSync(entry.dir ? target : path8.dirname(target), { recursive: true, mode: 448 });
     let length = 0, crc = 4294967295;
     const check = new Transform({
       transform(chunk, encoding, callback) {
@@ -1563,9 +1584,9 @@ async function packApp(app, output) {
     const st = fs9.lstatSync(p);
     if (st.isSymbolicLink() || !st.isFile() && !st.isDirectory()) throw invalid("\u518D zip \u306E file \u306E\u7A2E\u985E");
     items.push({ p, name: name + (st.isDirectory() ? "/" : ""), dir: st.isDirectory(), mode: st.mode });
-    if (st.isDirectory()) for (const namePart of fs9.readdirSync(p).sort()) walk(path7.join(p, namePart), name + "/" + namePart);
+    if (st.isDirectory()) for (const namePart of fs9.readdirSync(p).sort()) walk(path8.join(p, namePart), name + "/" + namePart);
   };
-  walk(app, path7.basename(app));
+  for (const a of Array.isArray(app) ? app : [app]) walk(a, path8.basename(a));
   if (items.length >= 65535) throw invalid("\u518D zip \u306B zip64 \u304C\u5FC5\u8981");
   const fd = fs9.openSync(output, "wx", 384);
   let offset = 0;
@@ -1653,18 +1674,18 @@ async function packApp(app, output) {
 
 // tools/macbuild/src/lib/upload-store.ts
 import fs10 from "node:fs";
-import os4 from "node:os";
-import path8 from "node:path";
+import os5 from "node:os";
+import path9 from "node:path";
 import { randomBytes } from "node:crypto";
 var KEY_RE = /^[0-9a-f]{32}$/;
 function uploadRoot() {
-  return path8.join(os4.tmpdir(), "superbash-bantou-upload");
+  return path9.join(os5.tmpdir(), "superbash-bantou-upload");
 }
 function keyDir(key) {
   if (typeof key !== "string" || !KEY_RE.test(key)) {
     throw new UsageError("upload \u306E\u30AD\u30FC\u306E\u5F62\u304C\u4E0D\u6B63");
   }
-  return path8.join(uploadRoot(), "keys", key);
+  return path9.join(uploadRoot(), "keys", key);
 }
 function privateDir(dir) {
   fs10.mkdirSync(dir, { recursive: true, mode: 448 });
@@ -1675,13 +1696,13 @@ function privateDir(dir) {
   fs10.chmodSync(dir, 448);
 }
 function writeMeta(dir, state, expiresAt) {
-  const temporary = path8.join(dir, "meta-" + randomBytes(8).toString("hex") + ".tmp");
+  const temporary = path9.join(dir, "meta-" + randomBytes(8).toString("hex") + ".tmp");
   try {
     fs10.writeFileSync(temporary, JSON.stringify({ state, expiresAt }) + "\n", {
       flag: "wx",
       mode: 384
     });
-    fs10.renameSync(temporary, path8.join(dir, "meta.json"));
+    fs10.renameSync(temporary, path9.join(dir, "meta.json"));
   } finally {
     fs10.rmSync(temporary, { force: true });
   }
@@ -1689,7 +1710,7 @@ function writeMeta(dir, state, expiresAt) {
 function createUpload(expiresAt) {
   const root = uploadRoot();
   privateDir(root);
-  privateDir(path8.join(root, "keys"));
+  privateDir(path9.join(root, "keys"));
   for (let attempt = 0; attempt < 8; attempt++) {
     const key = randomBytes(16).toString("hex");
     const dir = keyDir(key);
@@ -1701,7 +1722,7 @@ function createUpload(expiresAt) {
     }
     try {
       writeMeta(dir, "pending", expiresAt);
-      return { key, dir, expiresAt, payload: path8.join(dir, "payload.zip") };
+      return { key, dir, expiresAt, payload: path9.join(dir, "payload.zip") };
     } catch (error) {
       fs10.rmSync(dir, { recursive: true, force: true });
       throw error;
@@ -1717,11 +1738,11 @@ function markReady(upload2) {
 function copyUpload(key, destination) {
   const dir = keyDir(key);
   try {
-    const meta = JSON.parse(fs10.readFileSync(path8.join(dir, "meta.json"), "utf8"));
+    const meta = JSON.parse(fs10.readFileSync(path9.join(dir, "meta.json"), "utf8"));
     if (meta.state !== "ready" || !Number.isFinite(meta.expiresAt) || meta.expiresAt <= Date.now()) {
       throw new Error("not-ready");
     }
-    fs10.copyFileSync(path8.join(dir, "payload.zip"), destination, fs10.constants.COPYFILE_EXCL);
+    fs10.copyFileSync(path9.join(dir, "payload.zip"), destination, fs10.constants.COPYFILE_EXCL);
     fs10.chmodSync(destination, 384);
   } catch (error) {
     if (["ENOENT", "ENOTDIR"].includes(error.code) || error.message === "not-ready" || error instanceof SyntaxError) {
@@ -1950,8 +1971,8 @@ var upload = defineCommand({
 
 // tools/macbuild/src/lib/release.ts
 import fs15 from "node:fs";
-import os5 from "node:os";
-import path11 from "node:path";
+import os6 from "node:os";
+import path12 from "node:path";
 
 // tools/macbuild/src/lib/download.ts
 import fs12 from "node:fs";
@@ -2004,18 +2025,18 @@ async function downloadZip(url, destination, maxBytes) {
 
 // tools/macbuild/src/lib/sign-app.ts
 import fs13 from "node:fs";
-import path9 from "node:path";
+import path10 from "node:path";
 var BUNDLES = /* @__PURE__ */ new Set([".framework", ".app", ".xpc", ".appex", ".plugin"]);
 var MACHO = /* @__PURE__ */ new Set(["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca"]);
 function codeObjects(app) {
-  const outer = path9.resolve(app);
+  const outer = path10.resolve(app);
   const objects = [];
   const walk = (target) => {
     const st = fs13.lstatSync(target);
     if (st.isSymbolicLink()) throw new UsageError("app \u306E\u4E2D\u306B symlink \u304C\u3042\u308B");
     if (st.isDirectory()) {
-      for (const name of fs13.readdirSync(target).sort()) walk(path9.join(target, name));
-      if (target !== outer && BUNDLES.has(path9.extname(target))) objects.push(target);
+      for (const name of fs13.readdirSync(target).sort()) walk(path10.join(target, name));
+      if (target !== outer && BUNDLES.has(path10.extname(target))) objects.push(target);
       return;
     }
     if (!st.isFile()) throw new UsageError("app \u306E\u4E2D\u306B\u901A\u5E38\u306E file \u3067\u306A\u3044\u7269\u304C\u3042\u308B");
@@ -2029,7 +2050,7 @@ function codeObjects(app) {
     }
   };
   walk(outer);
-  objects.sort((a, b) => b.split(path9.sep).length - a.split(path9.sep).length || (a < b ? -1 : a > b ? 1 : 0));
+  objects.sort((a, b) => b.split(path10.sep).length - a.split(path10.sep).length || (a < b ? -1 : a > b ? 1 : 0));
   objects.push(outer);
   return objects;
 }
@@ -2063,7 +2084,7 @@ function signApp(app, { identity, entitlements, noTimestamp, env, redact = Strin
 
 // tools/macbuild/src/lib/release-input.ts
 import fs14 from "node:fs";
-import path10 from "node:path";
+import path11 from "node:path";
 var REPO_RE = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+)$/;
 var TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._\/+-]*$/;
 var TARGET_RE = /^[A-Za-z0-9][A-Za-z0-9._\/+-]*$/;
@@ -2087,7 +2108,7 @@ function checkTarget(target) {
 function readNotes(notesFile, cwd) {
   if (notesFile === void 0) return null;
   if (typeof notesFile !== "string" || notesFile.includes("\0")) throw new UsageError("notes-file \u306E\u5F62\u304C\u4E0D\u6B63");
-  const abs = path10.resolve(cwd, notesFile);
+  const abs = path11.resolve(cwd, notesFile);
   try {
     if (!fs14.statSync(abs).isFile()) throw new Error("not-file");
     fs14.readFileSync(abs, "utf8");
@@ -2119,7 +2140,7 @@ async function releaseArtifact(values, { env = process.env, cwd = process.cwd(),
     const sourceUrl = /^https?:/i.test(values.source) ? artifactUrl(values.source) : null;
     let entitlements = null;
     if (values.entitlements !== void 0) {
-      entitlements = path11.resolve(cwd, values.entitlements);
+      entitlements = path12.resolve(cwd, values.entitlements);
       try {
         if (!fs15.statSync(entitlements).isFile()) throw new Error("not-file");
       } catch {
@@ -2144,15 +2165,15 @@ async function releaseArtifact(values, { env = process.env, cwd = process.cwd(),
     if (!which("codesign", toolEnv)) throw new EnvError("codesign \u304C\u7121\u3044");
     const gh = which("gh", toolEnv);
     if (!gh) throw new EnvError("gh \u304C PATH \u306B\u7121\u3044");
-    work = fs15.mkdtempSync(path11.join(os5.tmpdir(), "superbash-bantou-release-"));
+    work = fs15.mkdtempSync(path12.join(os6.tmpdir(), "superbash-bantou-release-"));
     fs15.chmodSync(work, 448);
-    const input = path11.join(work, "input.zip");
+    const input = path12.join(work, "input.zip");
     if (sourceUrl) await downloadZip(sourceUrl, input, maxBytes);
     else copyUpload(values.source, input);
-    const extracted = path11.join(work, "extracted");
+    const extracted = path12.join(work, "extracted");
     fs15.mkdirSync(extracted, { mode: 448 });
     const archive = await inspectZip(input, { maxBytes, destination: extracted });
-    const app = path11.join(extracted, archive.root);
+    const app = path12.join(extracted, archive.root);
     const signed = signApp(app, {
       identity: codesignIdentity(config),
       entitlements,
@@ -2163,7 +2184,7 @@ async function releaseArtifact(values, { env = process.env, cwd = process.cwd(),
     result.verified = signed.verified;
     result.signature = signed.signature;
     if (!signed.ok) return { exitCode: EXIT.FAIL, result: redactValue({ ...result, error: signed.error }, redact) };
-    const asset = path11.join(work, "signed-app.zip");
+    const asset = path12.join(work, "signed-app.zip");
     await packApp(app, asset);
     result.asset = asset;
     const title = values.title !== void 0 ? values.title : tag;
@@ -2194,11 +2215,11 @@ async function releaseArtifact(values, { env = process.env, cwd = process.cwd(),
     if (work) {
       if (result.asset) {
         try {
-          fs15.rmSync(path11.join(work, "input.zip"), { force: true });
+          fs15.rmSync(path12.join(work, "input.zip"), { force: true });
         } catch {
         }
         try {
-          fs15.rmSync(path11.join(work, "extracted"), { recursive: true, force: true });
+          fs15.rmSync(path12.join(work, "extracted"), { recursive: true, force: true });
         } catch {
         }
       } else {
@@ -2241,7 +2262,7 @@ var release = defineCommand({
 var main = defineCommand({
   meta: {
     name: "macbuild",
-    version: "0.8.0",
+    version: "0.9.0",
     description: "mac \u3067\u3057\u304B\u51FA\u6765\u306A\u3044 build\uFF08Tauri\uFF09\u3068 codesign \u306E\u7F72\u540D\u306E\u7A93\u53E3\u3002\u7F72\u540D\u306E identity\u30FBupdater \u306E\u9375\u30FB\u516C\u8A3C\u306E\u8CC7\u683C\u306F host \u306E\u8A2D\u5B9A\u304B\u3089\u8AAD\u307F\u3001\u9053\u5177\u306E\u5F15\u6570\u306B\u3082\u51FA\u529B\u306B\u3082\u51FA\u3055\u306A\u3044\u3002"
   },
   subCommands: { help, info, tauri, sign: sign2, upload, release }

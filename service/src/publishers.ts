@@ -83,8 +83,8 @@ export function createPublishers({ backend, locate }) {
     }
   }
 
-  async function artifactOf(ctx) {
-    const a = Array.isArray(ctx.job.artifacts) ? ctx.job.artifacts[0] : null;
+  async function artifactOf(ctx, a) {
+    // a は台帳の成果物の 1 件
     if (!a) throw new StageError('publish-failed', '検証済みの成果物が無い', { step: 'artifact', resumable: false });
     const file = locate(ctx, a.name);
     let size = -1;
@@ -120,8 +120,17 @@ export function createPublishers({ backend, locate }) {
     /** release を照合して無ければ作り、asset を照合して無ければ置く。置いた後に hash を読み戻す。 */
     async publishing(ctx) {
       const plan = planOf(ctx, 'publish-failed');
-      const art = await artifactOf(ctx);
-      if (plan.files) return placeFile(ctx, plan, art);
+      // 成果物は複数あり得る（先頭が Cask の指す物）。全部を台帳と照合してから、順に置く。
+      const list = Array.isArray(ctx.job.artifacts) ? ctx.job.artifacts : [];
+      if (list.length === 0 || new Set(list.map((a) => a && a.name)).size !== list.length) throw new StageError('publish-failed', '検証済みの成果物が無い', { step: 'artifact', resumable: false });
+      const arts = [];
+      for (const a of list) arts.push(await artifactOf(ctx, a));
+      const art = arts[0];
+      if (plan.files) {
+        const placed = [];
+        for (const a of arts) placed.push(await placeFile(ctx, plan, a));
+        return placed[0];
+      }
       const { repo, tag, prerelease, target } = plan.release;
       const o = { signal: ctx.signal };
       let rel = await call('publish-failed', 'release-read', () => backend.getRelease(repo, tag, o));
@@ -134,6 +143,8 @@ export function createPublishers({ backend, locate }) {
       if (rel.draft || rel.prerelease !== prerelease) throw new StageError('distribution-conflict', '既にある release の種別が登録と違う（触れない）', { step: 'release-conflict', resumable: false });
       ctx.save({ distribution: { reconciled: { release: 'present' } } });
 
+      const urls = [];
+      for (const art of arts) {
       let asset = rel.assets.find((x) => x.name === art.name);
       if (asset) {
         const got = await call('publish-failed', 'asset-read', () => backend.assetSha256(repo, tag, asset, o));
@@ -146,11 +157,13 @@ export function createPublishers({ backend, locate }) {
         const got = await call('publish-failed', 'asset-read', () => backend.assetSha256(repo, tag, asset, o));
         if (got !== art.sha256) throw new StageError('publish-failed', '置いた asset の hash が成果物と違う', { step: 'asset-verify', resumable: false });
       }
+      if (asset.url) urls.push(asset.url);
+      }
       const ref = `ref_${crypto.createHash('sha256').update(`${repo}@${tag}/${art.name}`).digest('hex').slice(0, 12)}`;
-      return { distribution: { channel: plan.channel, reconciled: { release: 'present', assets: 'match' }, urls: asset.url ? [asset.url] : [], ref } };
+      return { distribution: { channel: plan.channel, reconciled: { release: 'present', assets: 'match' }, urls, ref } };
     },
 
-    /** Cask を照合し、違う時だけ書く。書いた後に読み戻し、最後に公開物を取り直して hash を照合する。 */
+    /** 公開物をすべて取り直して hash を照合し、全部が合ってから Cask を照合する（違う時だけ書き、書いた後に読み戻す）。 */
     async published(ctx) {
       const plan = planOf(ctx, 'cask-update-failed');
       const art = Array.isArray(ctx.job.artifacts) ? ctx.job.artifacts[0] : null;
@@ -161,6 +174,12 @@ export function createPublishers({ backend, locate }) {
       const want = renderCask(plan.cask.template, { version: ctx.job.version, sha256: art.sha256, url });
       const { repo, branch, path: file } = plan.cask;
       const o = { signal: ctx.signal };
+      // 公開物をすべて配布先から取り直し、検証済みの成果物と同じ hash かを確かめる（API の digest には頼らない）。
+      // Cask を書くのは全部が合った後（更新アセットが壊れたまま、Cask だけが新しい版を指す事を避ける）。
+      for (const x of [...ctx.job.artifacts.slice(1), art]) {
+        const g = await call('fetch-verify-failed', 'fetch', () => (plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${x.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, x.name, o)));
+        if (g !== x.sha256) throw new StageError('fetch-verify-failed', '公開物を取り直した hash が成果物と違う', { step: 'fetch-verify', resumable: false });
+      }
       const cur = await call('cask-update-failed', 'cask-read', () => backend.getFile(repo, branch, file, o));
       if (!cur || cur.content !== want) {
         await call('cask-update-failed', 'cask', () => backend.putFile(repo, branch, file, want, { sha: cur ? cur.sha : null, message: `${ctx.projectId} ${ctx.job.version}（${plan.channel}）` }, o));
@@ -168,9 +187,6 @@ export function createPublishers({ backend, locate }) {
         if (!now || now.content !== want) throw new StageError('cask-update-failed', '書いた Cask が読み戻しと違う', { step: 'cask-verify', resumable: true });
       }
       ctx.save({ distribution: { reconciled: { cask: 'match' } } });
-      // 公開物を配布先から取り直し、検証済みの成果物と同じ hash かを確かめる（API の digest には頼らない）。
-      const got = await call('fetch-verify-failed', 'fetch', () => (plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${art.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, art.name, o)));
-      if (got !== art.sha256) throw new StageError('fetch-verify-failed', '公開物を取り直した hash が成果物と違う', { step: 'fetch-verify', resumable: false });
       return { distribution: { reconciled: { cask: 'match', fetch: 'match' } } };
     },
   };

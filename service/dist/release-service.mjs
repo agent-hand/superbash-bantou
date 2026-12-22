@@ -6,7 +6,7 @@ var __export = (target, all) => {
 };
 
 // service/src/main.ts
-import path7 from "node:path";
+import path8 from "node:path";
 
 // service/src/app.ts
 import fs6 from "node:fs";
@@ -24,6 +24,11 @@ var METHODS = Object.freeze(["adhoc", "self-signed", "developer-id"]);
 var FORMATS = Object.freeze(["zip", "dmg", "tar.gz"]);
 var OUTPUT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
 var VOLUME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,26}$/;
+var APP_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}\.app$/;
+var TARGET_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+var URL_RE = /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._~\/+-]*$/;
+var SHA1_RE = /^[0-9A-Fa-f]{40}$/;
+var SHA256_RE = /^[0-9A-Fa-f]{64}$/;
 var ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var PRINCIPAL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 var ConfigError = class extends Error {
@@ -46,6 +51,12 @@ function normalizeProject(id, p) {
   if (!Array.isArray(p.kinds) || p.kinds.length === 0 || p.kinds.some((k) => !KINDS.includes(k))) bad(`projects.${id}.kinds`);
   if (!isObj(p.signing) || !METHODS.includes(p.signing.method)) bad(`projects.${id}.signing.method \u306F ${METHODS.join("\u30FB")} \u306E\u3069\u308C\u304B`);
   if (p.signing.runtime !== void 0 && typeof p.signing.runtime !== "boolean") bad(`projects.${id}.signing.runtime \u306F\u771F\u507D\u5024`);
+  const signing = { ...p.signing };
+  for (const [key, re] of [["certSha1", SHA1_RE], ["certSha256", SHA256_RE]]) {
+    if (signing[key] === void 0) continue;
+    if (typeof signing[key] !== "string" || !re.test(signing[key])) bad(`projects.${id}.signing.${key} \u306F hex \u306E\u6307\u7D0B`);
+    signing[key] = key === "certSha1" ? signing[key].toUpperCase() : signing[key].toLowerCase();
+  }
   const grants = {};
   for (const [who, perms] of Object.entries(isObj(p.grants) ? p.grants : {})) {
     if (!PRINCIPAL_RE.test(who)) bad(`projects.${id}.grants \u306E\u4E3B\u4F53 ${JSON.stringify(who)}`);
@@ -59,6 +70,25 @@ function normalizeProject(id, p) {
   if (format === "tar.gz" && p.kinds.some((k) => k !== "cli-archive")) bad(`projects.${id}.output.format: tar.gz \u306F cli-archive \u3060\u3051`);
   if (o.name !== void 0 && (typeof o.name !== "string" || !OUTPUT_NAME_RE.test(o.name.replaceAll("{version}", "0")) || o.name.includes("..") || !o.name.endsWith(`.${format}`))) bad(`projects.${id}.output.name`);
   if (o.volumeName !== void 0 && (typeof o.volumeName !== "string" || !VOLUME_RE.test(o.volumeName))) bad(`projects.${id}.output.volumeName`);
+  let apps = null;
+  if (o.apps !== void 0) {
+    if (format !== "dmg" || !Array.isArray(o.apps) || o.apps.length < 2 || o.apps.length > 8 || o.apps.some((a) => typeof a !== "string" || !APP_RE.test(a)) || new Set(o.apps.map((a) => a.toLowerCase())).size !== o.apps.length) bad(`projects.${id}.output.apps`);
+    apps = [...o.apps];
+  }
+  let updater = null;
+  if (o.updater !== void 0) {
+    const u = o.updater;
+    const at = `projects.${id}.output.updater`;
+    if (format !== "dmg" || !isObj(u)) bad(at);
+    if (typeof u.archive !== "string" || !OUTPUT_NAME_RE.test(u.archive) || u.archive.includes("..") || !u.archive.endsWith(".app.tar.gz")) bad(`${at}.archive`);
+    if (typeof u.manifest !== "string" || !OUTPUT_NAME_RE.test(u.manifest) || u.manifest.includes("..") || !u.manifest.endsWith(".json")) bad(`${at}.manifest`);
+    if (typeof u.target !== "string" || !TARGET_RE.test(u.target)) bad(`${at}.target`);
+    if (typeof u.url !== "string" || !URL_RE.test(u.url.replaceAll("{version}", "0"))) bad(`${at}.url`);
+    if (!new URL(u.url.replaceAll("{version}", "0")).pathname.endsWith(`/${u.archive}`)) bad(`${at}.url \u306F archive \u306E\u540D\u524D\u3067\u7D42\u308F\u308B`);
+    if (typeof u.publicKey !== "string" || !/^[A-Za-z0-9+/=]{40,400}$/.test(u.publicKey)) bad(`${at}.publicKey`);
+    if (u.notes !== void 0 && (typeof u.notes !== "string" || u.notes.length > 2e3)) bad(`${at}.notes`);
+    updater = { archive: u.archive, manifest: u.manifest, target: u.target, url: u.url, publicKey: u.publicKey, notes: u.notes ?? "", keyFile: absPath(u.keyFile, `${at}.keyFile`), passwordFile: u.passwordFile === void 0 ? null : absPath(u.passwordFile, `${at}.passwordFile`) };
+  }
   const d = isObj(p.distribution) ? p.distribution : {};
   const visibility = d.visibility ?? "private";
   if (visibility !== "public" && visibility !== "private") bad(`projects.${id}.distribution.visibility`);
@@ -68,10 +98,20 @@ function normalizeProject(id, p) {
     kinds: [...p.kinds],
     maxBytes: posInt(p.maxBytes, `projects.${id}.maxBytes`),
     arch: Array.isArray(p.arch) ? [...p.arch] : null,
-    signing: { ...p.signing },
-    output: { format, name: o.name ?? null, volumeName: o.volumeName ?? null },
+    signing,
+    output: { format, name: o.name ?? null, volumeName: o.volumeName ?? null, ...apps ? { apps } : {}, ...updater ? { updater } : {} },
     grants,
     distribution: { ...d, channel: typeof d.channel === "string" ? d.channel : "verification", visibility, returnUrls }
+  };
+}
+function normalizeSigning(s) {
+  if (s === void 0 || s === null) return null;
+  if (!isObj(s)) bad("signing");
+  return {
+    keychain: absPath(s.keychain, "signing.keychain"),
+    secretFile: absPath(s.secretFile, "signing.secretFile"),
+    helper: absPath(s.helper, "signing.helper"),
+    home: absPath(s.home, "signing.home")
   };
 }
 function normalizeConfig(raw) {
@@ -98,7 +138,7 @@ function normalizeConfig(raw) {
   };
   const projects = {};
   for (const [id, p] of Object.entries(isObj(raw.projects) ? raw.projects : {})) projects[id] = normalizeProject(id, p);
-  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, "retentionDays"), projects };
+  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, "retentionDays"), signing: normalizeSigning(raw.signing), projects };
 }
 function loadConfig(file) {
   absPath(file, "\u7BA1\u7406\u8A2D\u5B9A\u306E\u5834\u6240");
@@ -115,7 +155,26 @@ function loadConfig(file) {
   } catch {
     bad("JSON \u3067\u306A\u3044");
   }
-  return normalizeConfig(raw);
+  const config = normalizeConfig(raw);
+  if (config.signing) checkHelper(config.signing.helper);
+  return config;
+}
+function checkHelper(helper) {
+  if (!path.isAbsolute(helper) || helper.endsWith("/") || path.normalize(helper) !== helper) bad("signing.helper \u306F\u6B63\u898F\u306E\u7D76\u5BFE path");
+  const targets = [[helper, false]];
+  for (let d = path.dirname(helper); ; d = path.dirname(d)) {
+    targets.push([d, true]);
+    if (d === path.dirname(d)) break;
+  }
+  for (const [f, dir] of targets) {
+    let st;
+    try {
+      st = fs.lstatSync(f);
+    } catch {
+      bad("signing.helper \u304C\u7121\u3044");
+    }
+    if (st.isSymbolicLink() || (dir ? !st.isDirectory() : !st.isFile()) || st.uid !== 0 || (st.mode & 18) !== 0) bad("signing.helper \u304C root \u306E\u6301\u3061\u7269\u3067\u306A\u3044\u304B\u3001\u307B\u304B\u306E user \u304C\u66F8\u3051\u308B");
+  }
 }
 function hasHttpsUpload(config) {
   try {
@@ -126,12 +185,12 @@ function hasHttpsUpload(config) {
 }
 
 // service/src/redact.ts
-var URL_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s'"`)]+/gi;
+var URL_RE2 = /[a-z][a-z0-9+.-]*:\/\/[^\s'"`)]+/gi;
 var PATH_RE = /(?:\/Users|\/home|\/private|\/var|\/tmp|\/opt|\/Library|\/Volumes)\/[^\s'"`)]*/g;
 var KEYCHAIN_RE = /[^\s'"`()]*\.keychain(?:-db)?/g;
 function redactLine(text) {
   const first = String(text ?? "").split("\n").map((s) => s.trim()).find((s) => s !== "");
-  return (first || "\u7406\u7531\u306E\u8A18\u9332\u304C\u7121\u3044").replace(URL_RE, "<url>").replace(KEYCHAIN_RE, "<keychain>").replace(PATH_RE, "<path>").slice(0, 300);
+  return (first || "\u7406\u7531\u306E\u8A18\u9332\u304C\u7121\u3044").replace(URL_RE2, "<url>").replace(KEYCHAIN_RE, "<keychain>").replace(PATH_RE, "<path>").slice(0, 300);
 }
 function stamp(date) {
   return date.toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -856,8 +915,7 @@ function createPublishers({ backend, locate }) {
       throw new StageError(e && e.credential ? "publish-credential-unavailable" : code, e && e.message || "\u914D\u5E03\u5148\u306E\u64CD\u4F5C\u304C\u5931\u6557", { step, resumable: true });
     }
   }
-  async function artifactOf(ctx) {
-    const a = Array.isArray(ctx.job.artifacts) ? ctx.job.artifacts[0] : null;
+  async function artifactOf(ctx, a) {
     if (!a) throw new StageError("publish-failed", "\u691C\u8A3C\u6E08\u307F\u306E\u6210\u679C\u7269\u304C\u7121\u3044", { step: "artifact", resumable: false });
     const file = locate(ctx, a.name);
     let size = -1;
@@ -889,8 +947,16 @@ function createPublishers({ backend, locate }) {
     /** release を照合して無ければ作り、asset を照合して無ければ置く。置いた後に hash を読み戻す。 */
     async publishing(ctx) {
       const plan = planOf(ctx, "publish-failed");
-      const art = await artifactOf(ctx);
-      if (plan.files) return placeFile(ctx, plan, art);
+      const list = Array.isArray(ctx.job.artifacts) ? ctx.job.artifacts : [];
+      if (list.length === 0 || new Set(list.map((a) => a && a.name)).size !== list.length) throw new StageError("publish-failed", "\u691C\u8A3C\u6E08\u307F\u306E\u6210\u679C\u7269\u304C\u7121\u3044", { step: "artifact", resumable: false });
+      const arts = [];
+      for (const a of list) arts.push(await artifactOf(ctx, a));
+      const art = arts[0];
+      if (plan.files) {
+        const placed = [];
+        for (const a of arts) placed.push(await placeFile(ctx, plan, a));
+        return placed[0];
+      }
       const { repo, tag, prerelease, target } = plan.release;
       const o = { signal: ctx.signal };
       let rel = await call("publish-failed", "release-read", () => backend.getRelease(repo, tag, o));
@@ -902,22 +968,26 @@ function createPublishers({ backend, locate }) {
       }
       if (rel.draft || rel.prerelease !== prerelease) throw new StageError("distribution-conflict", "\u65E2\u306B\u3042\u308B release \u306E\u7A2E\u5225\u304C\u767B\u9332\u3068\u9055\u3046\uFF08\u89E6\u308C\u306A\u3044\uFF09", { step: "release-conflict", resumable: false });
       ctx.save({ distribution: { reconciled: { release: "present" } } });
-      let asset = rel.assets.find((x) => x.name === art.name);
-      if (asset) {
-        const got = await call("publish-failed", "asset-read", () => backend.assetSha256(repo, tag, asset, o));
-        if (got !== art.sha256) throw new StageError("distribution-conflict", "\u540C\u3058\u540D\u524D\u3067\u5185\u5BB9\u306E\u9055\u3046 asset \u304C\u65E2\u306B\u3042\u308B\uFF08\u4E0A\u66F8\u304D\u3057\u306A\u3044\uFF09", { step: "asset-conflict", resumable: false });
-      } else {
-        await call("publish-failed", "asset-upload", () => backend.uploadAsset(repo, tag, art.file, o));
-        rel = await call("publish-failed", "release-read", () => backend.getRelease(repo, tag, o));
-        asset = rel ? rel.assets.find((x) => x.name === art.name) : null;
-        if (!asset) throw new StageError("publish-failed", "\u7F6E\u3044\u305F asset \u304C\u914D\u5E03\u5148\u306B\u7121\u3044", { step: "asset-verify", resumable: true });
-        const got = await call("publish-failed", "asset-read", () => backend.assetSha256(repo, tag, asset, o));
-        if (got !== art.sha256) throw new StageError("publish-failed", "\u7F6E\u3044\u305F asset \u306E hash \u304C\u6210\u679C\u7269\u3068\u9055\u3046", { step: "asset-verify", resumable: false });
+      const urls = [];
+      for (const art2 of arts) {
+        let asset = rel.assets.find((x) => x.name === art2.name);
+        if (asset) {
+          const got = await call("publish-failed", "asset-read", () => backend.assetSha256(repo, tag, asset, o));
+          if (got !== art2.sha256) throw new StageError("distribution-conflict", "\u540C\u3058\u540D\u524D\u3067\u5185\u5BB9\u306E\u9055\u3046 asset \u304C\u65E2\u306B\u3042\u308B\uFF08\u4E0A\u66F8\u304D\u3057\u306A\u3044\uFF09", { step: "asset-conflict", resumable: false });
+        } else {
+          await call("publish-failed", "asset-upload", () => backend.uploadAsset(repo, tag, art2.file, o));
+          rel = await call("publish-failed", "release-read", () => backend.getRelease(repo, tag, o));
+          asset = rel ? rel.assets.find((x) => x.name === art2.name) : null;
+          if (!asset) throw new StageError("publish-failed", "\u7F6E\u3044\u305F asset \u304C\u914D\u5E03\u5148\u306B\u7121\u3044", { step: "asset-verify", resumable: true });
+          const got = await call("publish-failed", "asset-read", () => backend.assetSha256(repo, tag, asset, o));
+          if (got !== art2.sha256) throw new StageError("publish-failed", "\u7F6E\u3044\u305F asset \u306E hash \u304C\u6210\u679C\u7269\u3068\u9055\u3046", { step: "asset-verify", resumable: false });
+        }
+        if (asset.url) urls.push(asset.url);
       }
       const ref = `ref_${crypto6.createHash("sha256").update(`${repo}@${tag}/${art.name}`).digest("hex").slice(0, 12)}`;
-      return { distribution: { channel: plan.channel, reconciled: { release: "present", assets: "match" }, urls: asset.url ? [asset.url] : [], ref } };
+      return { distribution: { channel: plan.channel, reconciled: { release: "present", assets: "match" }, urls, ref } };
     },
-    /** Cask を照合し、違う時だけ書く。書いた後に読み戻し、最後に公開物を取り直して hash を照合する。 */
+    /** 公開物をすべて取り直して hash を照合し、全部が合ってから Cask を照合する（違う時だけ書き、書いた後に読み戻す）。 */
     async published(ctx) {
       const plan = planOf(ctx, "cask-update-failed");
       const art = Array.isArray(ctx.job.artifacts) ? ctx.job.artifacts[0] : null;
@@ -928,6 +998,10 @@ function createPublishers({ backend, locate }) {
       const want = renderCask(plan.cask.template, { version: ctx.job.version, sha256: art.sha256, url });
       const { repo, branch, path: file } = plan.cask;
       const o = { signal: ctx.signal };
+      for (const x of [...ctx.job.artifacts.slice(1), art]) {
+        const g = await call("fetch-verify-failed", "fetch", () => plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${x.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, x.name, o));
+        if (g !== x.sha256) throw new StageError("fetch-verify-failed", "\u516C\u958B\u7269\u3092\u53D6\u308A\u76F4\u3057\u305F hash \u304C\u6210\u679C\u7269\u3068\u9055\u3046", { step: "fetch-verify", resumable: false });
+      }
       const cur = await call("cask-update-failed", "cask-read", () => backend.getFile(repo, branch, file, o));
       if (!cur || cur.content !== want) {
         await call("cask-update-failed", "cask", () => backend.putFile(repo, branch, file, want, { sha: cur ? cur.sha : null, message: `${ctx.projectId} ${ctx.job.version}\uFF08${plan.channel}\uFF09` }, o));
@@ -935,17 +1009,15 @@ function createPublishers({ backend, locate }) {
         if (!now || now.content !== want) throw new StageError("cask-update-failed", "\u66F8\u3044\u305F Cask \u304C\u8AAD\u307F\u623B\u3057\u3068\u9055\u3046", { step: "cask-verify", resumable: true });
       }
       ctx.save({ distribution: { reconciled: { cask: "match" } } });
-      const got = await call("fetch-verify-failed", "fetch", () => plan.files ? backend.fetchFileSha256(plan.files.repo, plan.files.branch, `${plan.files.dir}/${art.name}`, o) : backend.fetchSha256(plan.release.repo, plan.release.tag, art.name, o));
-      if (got !== art.sha256) throw new StageError("fetch-verify-failed", "\u516C\u958B\u7269\u3092\u53D6\u308A\u76F4\u3057\u305F hash \u304C\u6210\u679C\u7269\u3068\u9055\u3046", { step: "fetch-verify", resumable: false });
       return { distribution: { reconciled: { cask: "match", fetch: "match" } } };
     }
   };
 }
 
 // service/src/executors.ts
-import crypto7 from "node:crypto";
-import fs11 from "node:fs";
-import path6 from "node:path";
+import crypto9 from "node:crypto";
+import fs12 from "node:fs";
+import path7 from "node:path";
 
 // tools/macbuild/src/lib/app-zip.ts
 import fs9 from "node:fs";
@@ -1048,6 +1120,8 @@ function listZip(file, maxBytes, layout = "app") {
     let at = centralAt;
     let expanded = 0;
     let root = null;
+    const roots = [];
+    const isAppName = (t) => t.endsWith(".app") && t !== ".app";
     for (let i = 0; i < count; i++) {
       const h = readAt(fd, 46, at, size);
       if (h.readUInt32LE(0) !== 33639248) throw invalid("central header");
@@ -1074,7 +1148,8 @@ function listZip(file, maxBytes, layout = "app") {
       if (names.has(canonical)) throw invalid("\u540D\u524D\u304C\u91CD\u8907\u3057\u3066\u3044\u308B");
       names.set(canonical, entry.dir);
       const top = entry.parts[0];
-      if (layout === "app" && (!top.endsWith(".app") || top === ".app") || root !== null && root !== top || entry.parts.length === 1 && !entry.dir) throw invalid(layout === "app" ? "\u9802\u306F 1 \u3064\u306E Name.app/" : "\u9802\u306F 1 \u3064\u306E dir");
+      if (layout === "apps" ? !isAppName(top) || entry.parts.length === 1 && !entry.dir : layout === "app" && !isAppName(top) || root !== null && root !== top || entry.parts.length === 1 && !entry.dir) throw invalid(layout === "app" ? "\u9802\u306F 1 \u3064\u306E Name.app/" : layout === "apps" ? "\u9802\u306F Name.app/ \u3060\u3051" : "\u9802\u306F 1 \u3064\u306E dir");
+      if (!roots.includes(top)) roots.push(top);
       root = top;
       expanded += length;
       if (expanded > maxBytes) throw invalid("\u5C55\u958B\u5F8C\u306E\u5927\u304D\u3055\u306E\u4E0A\u9650\u3092\u8D85\u3048\u305F");
@@ -1100,7 +1175,7 @@ function listZip(file, maxBytes, layout = "app") {
     for (let i = 1; i < ranges.length; i++) {
       if (ranges[i].localAt < ranges[i - 1].dataAt + ranges[i - 1].compressed) throw invalid("payload \u306E\u7BC4\u56F2\u304C\u91CD\u306A\u308B");
     }
-    return { root, entries };
+    return { root: roots[0] ?? root, roots, entries };
   } finally {
     fs9.closeSync(fd);
   }
@@ -1145,7 +1220,7 @@ async function packApp(app, output) {
     items.push({ p, name: name + (st.isDirectory() ? "/" : ""), dir: st.isDirectory(), mode: st.mode });
     if (st.isDirectory()) for (const namePart of fs9.readdirSync(p).sort()) walk(path5.join(p, namePart), name + "/" + namePart);
   };
-  walk(app, path5.basename(app));
+  for (const a of Array.isArray(app) ? app : [app]) walk(a, path5.basename(a));
   if (items.length >= 65535) throw invalid("\u518D zip \u306B zip64 \u304C\u5FC5\u8981");
   const fd = fs9.openSync(output, "wx", 384);
   let offset = 0;
@@ -1237,13 +1312,17 @@ __export(codesign_exports, {
   CODESIGN: () => CODESIGN,
   PRESERVE: () => PRESERVE,
   describe: () => describe,
+  leafSha256: () => leafSha256,
   parseDescribe: () => parseDescribe,
   sign: () => sign,
   signArgs: () => signArgs,
   verify: () => verify,
   verifyArgs: () => verifyArgs
 });
+import crypto7 from "node:crypto";
 import fs10 from "node:fs";
+import os2 from "node:os";
+import path6 from "node:path";
 
 // tools/macbuild/src/lib/proc.ts
 import { spawn, spawnSync } from "node:child_process";
@@ -1287,12 +1366,13 @@ function isDir(p) {
     return false;
   }
 }
-function signArgs(target, { identity, entitlements, noTimestamp, runtime, preserve = true } = {}) {
+function signArgs(target, { identity, entitlements, noTimestamp, runtime, keychain, preserve = true } = {}) {
   const id = identity || "-";
   const args = ["--force", "--sign", id];
   if (preserve) args.push(PRESERVE);
   if (runtime === true) args.push("--options", "runtime");
   if (id !== "-") args.push(noTimestamp ? "--timestamp=none" : "--timestamp");
+  if (id !== "-" && keychain) args.push("--keychain", keychain);
   if (entitlements) args.push("--entitlements", entitlements);
   args.push(target);
   return args;
@@ -1334,6 +1414,147 @@ function describe(target, { env } = {}) {
   return parseDescribe(`${r.stderr}
 ${r.stdout}`);
 }
+function leafSha256(target, { env, dir } = {}) {
+  let base = null;
+  try {
+    base = fs10.mkdtempSync(path6.join(dir ?? os2.tmpdir(), "leaf-"));
+    const r = runSync(CODESIGN, ["-d", `--extract-certificates=${path6.join(base, "c")}`, target], { env, timeout: 6e4 });
+    if (!r.ok) return null;
+    return crypto7.createHash("sha256").update(fs10.readFileSync(path6.join(base, "c0"))).digest("hex");
+  } catch {
+    return null;
+  } finally {
+    if (base) fs10.rmSync(base, { recursive: true, force: true });
+  }
+}
+
+// service/src/minisign.ts
+import crypto8 from "node:crypto";
+import fs11 from "node:fs";
+var PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
+var SPKI = Buffer.from("302a300506032b6570032100", "hex");
+var SK_BYTES = 158;
+var MAX_LOG2_N = 20;
+var MinisignError = class extends Error {
+};
+var bad2 = (m) => new MinisignError(m);
+function linesOf(input, what) {
+  let s = String(input).trim();
+  if (!s.startsWith("untrusted comment:")) {
+    if (!/^[A-Za-z0-9+/=\s]+$/.test(s)) throw bad2(`${what} \u306E\u5F62\u304C\u9055\u3046`);
+    s = Buffer.from(s, "base64").toString("utf8").trim();
+  }
+  if (!s.startsWith("untrusted comment:")) throw bad2(`${what} \u306E\u5F62\u304C\u9055\u3046`);
+  return s.split(/\r?\n/);
+}
+function b64(line, bytes, what) {
+  if (typeof line !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(line.trim())) throw bad2(`${what} \u306E\u5F62\u304C\u9055\u3046`);
+  const b = Buffer.from(line.trim(), "base64");
+  if (b.length !== bytes) throw bad2(`${what} \u306E\u9577\u3055\u304C\u9055\u3046`);
+  return b;
+}
+function scryptParams(opslimit, memlimit) {
+  let ops = BigInt(opslimit);
+  const mem = BigInt(memlimit);
+  if (ops < 32768n) ops = 32768n;
+  const r = 8n;
+  let log2 = 1n;
+  let p = 1n;
+  if (ops < mem / 32n) {
+    const maxN = ops / (r * 4n);
+    for (; log2 < 63n; log2++) if (1n << log2 > maxN / 2n) break;
+  } else {
+    const maxN = mem / (r * 128n);
+    for (; log2 < 63n; log2++) if (1n << log2 > maxN / 2n) break;
+    let maxrp = ops / 4n / (1n << log2);
+    if (maxrp > 0x3fffffffn) maxrp = 0x3fffffffn;
+    p = maxrp / r;
+  }
+  if (log2 > BigInt(MAX_LOG2_N) || p < 1n || p > 16n) throw bad2("\u79D8\u5BC6\u9375\u306E KDF \u306E\u5024\u304C\u53D7\u3051\u4ED8\u3051\u308B\u7BC4\u56F2\u306E\u5916");
+  return { N: 2 ** Number(log2), r: Number(r), p: Number(p) };
+}
+var privateOf = (seed) => crypto8.createPrivateKey({ key: Buffer.concat([PKCS8, seed]), format: "der", type: "pkcs8" });
+var publicOf = (pk) => crypto8.createPublicKey({ key: Buffer.concat([SPKI, pk]), format: "der", type: "spki" });
+var rawPublic = (priv) => crypto8.createPublicKey(priv).export({ format: "der", type: "spki" }).subarray(SPKI.length);
+function readSecretKey(input, password = "") {
+  const lines = linesOf(input, "\u79D8\u5BC6\u9375");
+  const raw = b64(lines[1], SK_BYTES, "\u79D8\u5BC6\u9375");
+  if (raw.subarray(0, 2).toString("latin1") !== "Ed") throw bad2("\u79D8\u5BC6\u9375\u306E\u65B9\u5F0F\u304C\u9055\u3046");
+  const kdf = raw.subarray(2, 4);
+  const body = Buffer.from(raw.subarray(54));
+  if (kdf.toString("latin1") === "Sc") {
+    const { N, r, p } = scryptParams(raw.readBigUInt64LE(38), raw.readBigUInt64LE(46));
+    const stream = crypto8.scryptSync(Buffer.from(String(password), "utf8"), raw.subarray(6, 38), body.length, { N, r, p, maxmem: 128 * N * r * (p + 1) + (1 << 20) });
+    for (let i = 0; i < body.length; i++) body[i] ^= stream[i];
+    stream.fill(0);
+  } else if (!(kdf[0] === 0 && kdf[1] === 0)) {
+    throw bad2("\u79D8\u5BC6\u9375\u306E KDF \u304C\u9055\u3046");
+  }
+  const keyId = Buffer.from(body.subarray(0, 8));
+  const seed = body.subarray(8, 40);
+  const pk = Buffer.from(body.subarray(40, 72));
+  let key;
+  try {
+    key = privateOf(seed);
+  } finally {
+  }
+  const ok = crypto8.timingSafeEqual(rawPublic(key), pk);
+  body.fill(0);
+  if (!ok) throw bad2("\u79D8\u5BC6\u9375\u304C\u8AAD\u3081\u306A\u3044\uFF08password \u304C\u9055\u3046\u304B\u3001\u58CA\u308C\u3066\u3044\u308B\uFF09");
+  return { keyId, key, publicKey: pk };
+}
+function readPublicKey(input) {
+  const lines = linesOf(input, "\u516C\u958B\u9375");
+  const raw = b64(lines[1], 42, "\u516C\u958B\u9375");
+  if (raw.subarray(0, 2).toString("latin1") !== "Ed") throw bad2("\u516C\u958B\u9375\u306E\u65B9\u5F0F\u304C\u9055\u3046");
+  return { keyId: Buffer.from(raw.subarray(2, 10)), publicKey: Buffer.from(raw.subarray(10)) };
+}
+function blake2b(file) {
+  const h = crypto8.createHash("blake2b512");
+  const fd = fs11.openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(1 << 20);
+    for (; ; ) {
+      const n = fs11.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      h.update(buf.subarray(0, n));
+    }
+  } finally {
+    fs11.closeSync(fd);
+  }
+  return h.digest();
+}
+function signFile(file, secret, { fileName, timestamp = Math.floor(Date.now() / 1e3) } = {}) {
+  const name = String(fileName ?? "");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/.test(name)) throw bad2("\u7F72\u540D\u306B\u66F8\u304F file \u306E\u540D\u524D\u304C\u4E0D\u6B63");
+  if (!Number.isSafeInteger(timestamp) || timestamp < 0) throw bad2("\u7F72\u540D\u306B\u66F8\u304F\u6642\u523B\u304C\u4E0D\u6B63");
+  const sig = crypto8.sign(null, blake2b(file), secret.key);
+  const comment = `timestamp:${timestamp}	file:${name}`;
+  const global = crypto8.sign(null, Buffer.concat([sig, Buffer.from(comment, "utf8")]), secret.key);
+  const text = `untrusted comment: signature from tauri secret key
+${Buffer.concat([Buffer.from("ED"), secret.keyId, sig]).toString("base64")}
+trusted comment: ${comment}
+${global.toString("base64")}
+`;
+  return { text, encoded: Buffer.from(text, "utf8").toString("base64"), trustedComment: comment };
+}
+function verifyFile(file, signature, publicKey) {
+  const pub = typeof publicKey === "string" ? readPublicKey(publicKey) : publicKey;
+  const lines = linesOf(signature, "\u7F72\u540D");
+  const raw = b64(lines[1], 74, "\u7F72\u540D");
+  const alg = raw.subarray(0, 2).toString("latin1");
+  if (alg !== "ED" && alg !== "Ed") throw bad2("\u7F72\u540D\u306E\u65B9\u5F0F\u304C\u9055\u3046");
+  if (!raw.subarray(2, 10).equals(pub.keyId)) throw bad2("\u7F72\u540D\u306E\u9375\u306E\u756A\u53F7\u304C\u516C\u958B\u9375\u3068\u9055\u3046");
+  if (typeof lines[2] !== "string" || !lines[2].startsWith("trusted comment: ")) throw bad2("\u7F72\u540D\u306E\u5F62\u304C\u9055\u3046");
+  const comment = lines[2].slice("trusted comment: ".length);
+  const global = b64(lines[3], 64, "\u7F72\u540D");
+  const sig = raw.subarray(10);
+  const key = publicOf(pub.publicKey);
+  const message = alg === "ED" ? blake2b(file) : fs11.readFileSync(file);
+  if (!crypto8.verify(null, message, key, sig)) throw bad2("\u7F72\u540D\u304C file \u3068\u5408\u308F\u306A\u3044");
+  if (!crypto8.verify(null, Buffer.concat([sig, Buffer.from(comment, "utf8")]), key, global)) throw bad2("\u7F72\u540D\u306E trusted comment \u304C\u5408\u308F\u306A\u3044");
+  return { trustedComment: comment, prehashed: alg === "ED" };
+}
 
 // service/src/executors.ts
 var ZIP_LIMIT = 4294967295 - 1;
@@ -1344,12 +1565,12 @@ function isMachO(file) {
   const b = Buffer.alloc(8);
   let fd;
   try {
-    fd = fs11.openSync(file, "r");
-    if (fs11.readSync(fd, b, 0, 8, 0) < 8) return false;
+    fd = fs12.openSync(file, "r");
+    if (fs12.readSync(fd, b, 0, 8, 0) < 8) return false;
   } catch {
     return false;
   } finally {
-    if (fd !== void 0) fs11.closeSync(fd);
+    if (fd !== void 0) fs12.closeSync(fd);
   }
   const magic = b.readUInt32BE(0);
   if (!MACHO.has(magic)) return false;
@@ -1359,8 +1580,8 @@ function isMachO(file) {
 function machOFiles(base) {
   const out = [];
   const walk = (dir, rel) => {
-    for (const e of fs11.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
-      const p = path6.join(dir, e.name);
+    for (const e of fs12.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
+      const p = path7.join(dir, e.name);
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(p, r);
       else if (e.isFile() && isMachO(p)) out.push(r);
@@ -1371,37 +1592,68 @@ function machOFiles(base) {
 }
 function sha256File3(file) {
   return new Promise((resolve, reject) => {
-    const h = crypto7.createHash("sha256");
-    fs11.createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
+    const h = crypto9.createHash("sha256");
+    fs12.createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
   });
+}
+function matchingIdentities(text) {
+  const s = String(text);
+  const from = s.indexOf("Matching identities");
+  if (from < 0) return [];
+  const to = s.indexOf("Valid identities only", from);
+  const out = [];
+  for (const m of s.slice(from, to < 0 ? void 0 : to).matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"[^"\n]*"(.*)$/gm)) out.push({ sha1: m[1], note: m[2].trim() });
+  return out;
 }
 function createExecutors({ config, tool = codesign_exports, platform = process.platform } = {}) {
   const env = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: process.env.HOME ?? "", LANG: "C" };
-  const workOf = (ctx) => path6.join(config.dataDir, "work", ctx.job.id);
+  const kc = config.signing ?? null;
+  const keyEnv = kc ? { ...env, HOME: kc.home } : env;
+  const workOf = (ctx) => path7.join(config.dataDir, "work", ctx.job.id);
   const limitOf = (project) => Math.min(project.maxBytes * 8, ZIP_LIMIT);
   function layoutOf(ctx) {
-    const layout = LAYOUT[ctx.input.kind];
+    const layout = LAYOUT[ctx.input.kind] === "app" && ctx.project.output?.apps ? "apps" : LAYOUT[ctx.input.kind];
     if (!layout) throw new StageError("archive-invalid", "\u3053\u306E\u7A2E\u985E\u306E\u5165\u529B\u306F\u7F72\u540D\u306E\u5BFE\u8C61\u3067\u306A\u3044", { resumable: false });
     return layout;
   }
   function planOf2(project) {
     const method = project.signing.method;
-    if (method === "adhoc") return { method, identity: null, expected: "adhoc", redact: (s) => String(s) };
-    const identity = typeof project.signing.identity === "string" ? project.signing.identity : "";
-    const redact = (s) => identity.length >= 4 ? String(s).split(identity).join("<identity>") : String(s);
-    return { method, identity, expected: "certificate", redact };
+    if (method === "adhoc") return { method, identity: null, sha256: null, expected: "adhoc", env, redact: (s2) => String(s2) };
+    const s = project.signing;
+    const name = typeof s.identity === "string" ? s.identity : "";
+    const sha1 = typeof s.certSha1 === "string" ? s.certSha1.toUpperCase() : "";
+    const sha256 = typeof s.certSha256 === "string" ? s.certSha256.toLowerCase() : "";
+    const hide = [[name, "<identity>"], [sha1, "<identity>"], [kc?.keychain, "<keychain>"], [kc?.secretFile, "<secret-file>"]].filter(([v]) => typeof v === "string" && v.length >= 4);
+    const redact = (t) => hide.reduce((a, [v, to]) => a.split(v).join(to), String(t));
+    return { method, identity: sha1, sha256, expected: "certificate", env: keyEnv, redact };
   }
-  function requireKey(plan) {
+  function openKey(plan) {
     if (plan.method === "adhoc") return;
-    const gone = (why) => new StageError("signing-key-unavailable", `\u767B\u9332\u3055\u308C\u305F\u65B9\u5F0F\uFF08${plan.method}\uFF09\u306E\u9375\u304C\u4F7F\u3048\u306A\u3044: ${why}`, { step: "find-identity", resumable: true });
-    if (!plan.identity) throw gone("identity \u304C\u767B\u9332\u3055\u308C\u3066\u3044\u306A\u3044");
-    const r = runSync("security", ["find-identity", "-p", "codesigning"], { env, timeout: 6e4 });
-    if (!r.ok || !r.stdout.includes(`"${plan.identity}"`)) throw gone("keychain \u306B identity \u304C\u7121\u3044");
+    const gone = (why, step) => new StageError("signing-key-unavailable", `\u767B\u9332\u3055\u308C\u305F\u65B9\u5F0F\uFF08${plan.method}\uFF09\u306E\u9375\u304C\u4F7F\u3048\u306A\u3044: ${why}`, { step, resumable: true });
+    if (!kc) throw gone("\u7F72\u540D\u5C02\u7528\u306E keychain \u304C\u7BA1\u7406\u8A2D\u5B9A\u306B\u767B\u9332\u3055\u308C\u3066\u3044\u306A\u3044", "keychain-config");
+    if (!plan.identity || !plan.sha256) throw gone("\u8A3C\u660E\u66F8\u306E\u6307\u7D0B\u304C\u767B\u9332\u3055\u308C\u3066\u3044\u306A\u3044", "keychain-config");
+    const u = runSync(kc.helper, ["unlock", kc.keychain, kc.secretFile], { env: plan.env, timeout: 6e4 });
+    if (!u.ok) throw gone("\u7F72\u540D\u5C02\u7528\u306E keychain \u3092\u89E3\u9320\u3067\u304D\u306A\u3044", "keychain-unlock");
+    const r = runSync("security", ["find-identity", "-p", "codesigning", kc.keychain], { env: plan.env, timeout: 6e4 });
+    const ids = r.ok ? matchingIdentities(r.stdout) : [];
+    if (ids.length !== 1 || ids[0].sha1 !== plan.identity) throw gone("\u7F72\u540D\u5C02\u7528\u306E keychain \u306E identity \u304C\u3001\u767B\u9332\u3055\u308C\u305F\u6307\u7D0B\u306E 1 \u4EF6\u3060\u3051\u3067\u306F\u306A\u3044", "find-identity");
+    if (/CERT_EXPIRED|CERT_NOT_VALID_YET/.test(ids[0].note)) throw gone("\u8A3C\u660E\u66F8\u304C\u6709\u52B9\u671F\u9593\u306E\u5916", "find-identity");
+  }
+  function closeKey(plan) {
+    if (plan.method === "adhoc" || !kc) return true;
+    return runSync(kc.helper, ["lock", kc.keychain], { env: plan.env, timeout: 6e4 }).ok;
   }
   async function extract(ctx, destination) {
-    fs11.rmSync(destination, { recursive: true, force: true });
-    fs11.mkdirSync(destination, { recursive: true, mode: 448 });
+    fs12.rmSync(destination, { recursive: true, force: true });
+    fs12.mkdirSync(destination, { recursive: true, mode: 448 });
     return inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), destination, layout: layoutOf(ctx) });
+  }
+  function rootsOf(ctx, archive) {
+    if (layoutOf(ctx) !== "apps") return [archive.root];
+    const want = ctx.project.output.apps;
+    const got = [...archive.roots ?? []].sort();
+    if (got.length !== want.length || [...want].sort().some((a, i) => a !== got[i])) throw new StageError("archive-invalid", "\u9802\u306E app \u304C\u767B\u9332\u3068\u9055\u3046", { resumable: false });
+    return [...want];
   }
   function asArchiveError(e) {
     if (e instanceof UsageError) return new StageError("archive-invalid", e.message, { resumable: false });
@@ -1410,10 +1662,21 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
   async function signTree(ctx) {
     if (platform !== "darwin") throw new StageError("signing-key-unavailable", "mac\uFF08darwin\uFF09\u3067\u3057\u304B\u7F72\u540D\u3067\u304D\u306A\u3044", { resumable: true });
     const plan = planOf2(ctx.project);
-    requireKey(plan);
+    let state;
+    try {
+      openKey(plan);
+      state = await signUnlocked(ctx, plan);
+    } catch (e) {
+      if (!closeKey(plan) && e instanceof StageError) e.message = `${e.message}\uFF08\u7F72\u540D\u5C02\u7528\u306E keychain \u306E\u65BD\u9320\u306B\u3082\u5931\u6557\uFF09`;
+      throw e;
+    }
+    if (!closeKey(plan)) throw new StageError("signing-failed", "\u7F72\u540D\u5C02\u7528\u306E keychain \u3092\u65BD\u9320\u3067\u304D\u306A\u3044", { step: "keychain-lock", resumable: true });
+    return state;
+  }
+  async function signUnlocked(ctx, plan) {
     const w = workOf(ctx);
-    const tree = path6.join(w, "tree");
-    fs11.rmSync(path6.join(w, "signed.json"), { force: true });
+    const tree = path7.join(w, "tree");
+    fs12.rmSync(path7.join(w, "signed.json"), { force: true });
     let archive;
     try {
       archive = await extract(ctx, tree);
@@ -1421,26 +1684,29 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       throw asArchiveError(e);
     }
     const layout = layoutOf(ctx);
-    const files = machOFiles(path6.join(tree, archive.root)).map((r) => `${archive.root}/${r}`);
+    const roots = rootsOf(ctx, archive);
+    const perRoot = roots.map((root) => machOFiles(path7.join(tree, root)).map((r) => `${root}/${r}`));
+    if (perRoot.some((f) => f.length === 0)) throw new StageError("archive-invalid", "\u7F72\u540D\u3059\u308B\u5B9F\u884C file\uFF08Mach-O\uFF09\u304C\u7121\u3044", { resumable: false });
+    const files = perRoot.flat();
     if (files.length === 0) throw new StageError("archive-invalid", "\u7F72\u540D\u3059\u308B\u5B9F\u884C file\uFF08Mach-O\uFF09\u304C\u7121\u3044", { resumable: false });
-    const targets = layout === "app" ? [...files, archive.root] : files;
+    const targets = layout === "dir" ? files : roots.flatMap((root, i) => [...perRoot[i], root]);
     for (const rel of targets) {
       if (ctx.signal.aborted) throw new StageError("interrupted", "\u4E2D\u65AD", { resumable: true });
-      const s = tool.sign(path6.join(tree, rel), { identity: plan.identity ?? "-", noTimestamp: plan.method !== "developer-id", runtime: ctx.project.signing.runtime === true, env });
+      const s = tool.sign(path7.join(tree, rel), { identity: plan.identity ?? "-", keychain: plan.method === "adhoc" ? void 0 : kc.keychain, noTimestamp: plan.method !== "developer-id", runtime: ctx.project.signing.runtime === true, env: plan.env });
       if (!s.ok) {
         const msg = plan.redact(s.message ?? "");
         if (plan.method !== "adhoc" && KEY_MISSING_RE.test(msg)) throw new StageError("signing-key-unavailable", `\u767B\u9332\u3055\u308C\u305F\u65B9\u5F0F\uFF08${plan.method}\uFF09\u306E\u9375\u304C\u4F7F\u3048\u306A\u3044: ${msg}`, { step: "codesign", resumable: true });
         throw new StageError("signing-failed", `\u7F72\u540D\u304C\u5931\u6557: ${msg}`, { step: "codesign", resumable: true });
       }
     }
-    const state = { root: archive.root, layout, files, targets };
-    fs11.writeFileSync(path6.join(w, "signed.json"), JSON.stringify(state), { mode: 384 });
+    const state = { root: roots[0], roots, layout, files, targets };
+    fs12.writeFileSync(path7.join(w, "signed.json"), JSON.stringify(state), { mode: 384 });
     return state;
   }
   function readSigned(ctx) {
     try {
-      const s = JSON.parse(fs11.readFileSync(path6.join(workOf(ctx), "signed.json"), "utf8"));
-      return fs11.existsSync(path6.join(workOf(ctx), "tree", s.root)) ? s : null;
+      const s = JSON.parse(fs12.readFileSync(path7.join(workOf(ctx), "signed.json"), "utf8"));
+      return fs12.existsSync(path7.join(workOf(ctx), "tree", s.root)) ? s : null;
     } catch {
       return null;
     }
@@ -1450,18 +1716,19 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
     const want = ctx.project.signing;
     const mismatch = (m) => new StageError("signature-mismatch", m, { step: "codesign-verify", resumable: true });
     for (const rel of state.targets) {
-      const p = path6.join(base, rel);
-      const v = tool.verify(p, { env });
+      const p = path7.join(base, rel);
+      const v = tool.verify(p, { env: plan.env });
       if (!v.ok) throw mismatch(`\u7F72\u540D\u306E\u78BA\u304B\u3081\u304C\u901A\u3089\u306A\u3044: ${plan.redact(v.message ?? "")}`);
-      const d = tool.describe(p, { env });
+      const d = tool.describe(p, { env: plan.env });
       if (d.kind !== plan.expected) throw mismatch(`\u7F72\u540D\u304C ${plan.expected} \u3067\u306A\u3044\uFF08${d.kind}\uFF09`);
+      if (plan.sha256 && tool.leafSha256(p, { env: plan.env, dir: workOf(ctx) }) !== plan.sha256) throw mismatch("\u7F72\u540D\u3057\u305F\u8A3C\u660E\u66F8\u304C\u767B\u9332\u3055\u308C\u305F\u6307\u7D0B\u3068\u9055\u3046");
       if (typeof want.runtime === "boolean" && d.runtime !== want.runtime) throw mismatch("hardened runtime \u306E flag \u304C\u767B\u9332\u3068\u9055\u3046");
       if (rel === state.root && typeof want.identifier === "string" && d.identifier !== want.identifier) throw mismatch("identifier \u304C\u767B\u9332\u3068\u9055\u3046");
     }
     if (ctx.project.arch) {
       const expected = [...ctx.project.arch].sort().join(" ");
       for (const rel of state.files) {
-        const r = runSync("lipo", ["-archs", path6.join(base, rel)], { env, timeout: 6e4 });
+        const r = runSync("lipo", ["-archs", path7.join(base, rel)], { env, timeout: 6e4 });
         const got = r.ok ? r.stdout.trim().split(/\s+/).sort().join(" ") : "";
         if (got !== expected) throw new StageError("arch-mismatch", `\u30A2\u30FC\u30AD\u30C6\u30AF\u30C1\u30E3\u304C\u767B\u9332\u3068\u9055\u3046\uFF08${got || "\u8AAD\u3081\u306A\u3044"}\uFF09`, { step: "lipo", resumable: false });
       }
@@ -1476,27 +1743,42 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
   }
   function packDmg(ctx, state, out, volumeName) {
     const w = workOf(ctx);
-    const tree = path6.join(w, "tree");
+    const tree = path7.join(w, "tree");
     const fail = (step, r2, resumable = true) => new StageError("signature-mismatch", `dmg \u306E\u68B1\u5305\u304C\u5931\u6557\uFF08${step}\uFF09: ${String(r2 && (r2.stderr || r2.message) || "").trim().slice(-300)}`, { step, resumable });
-    if (state.layout !== "app") throw fail("dmg-layout", null, false);
-    const entries = fs11.readdirSync(tree);
-    if (entries.length !== 1 || entries[0] !== state.root) throw fail("dmg-layout", null, false);
-    const mnt = path6.join(w, "check");
+    if (state.layout !== "app" && state.layout !== "apps") throw fail("dmg-layout", null, false);
+    const roots = state.roots ?? [state.root];
+    const entries = fs12.readdirSync(tree);
+    if (entries.length !== roots.length || roots.some((x) => !entries.includes(x))) throw fail("dmg-layout", null, false);
+    const mnt = path7.join(w, "check");
     const detach = () => {
       if (runSync("hdiutil", ["detach", "-quiet", mnt], { env, timeout: 12e4 }).ok) return true;
       return runSync("hdiutil", ["detach", "-quiet", "-force", mnt], { env, timeout: 12e4 }).ok;
     };
-    if (fs11.existsSync(mnt)) detach();
-    fs11.rmSync(mnt, { recursive: true, force: true });
+    if (fs12.existsSync(mnt)) detach();
+    fs12.rmSync(mnt, { recursive: true, force: true });
     const vol = volumeName ?? state.root.replace(/\.app$/, "");
-    let r = runSync("hdiutil", ["create", "-quiet", "-volname", vol, "-srcfolder", tree, "-format", "UDZO", "-ov", out], { env, timeout: 9e5 });
+    let src = tree;
+    let r;
+    const stage = path7.join(w, "stage");
+    fs12.rmSync(stage, { recursive: true, force: true });
+    if (state.layout === "apps") {
+      fs12.mkdirSync(stage, { recursive: true, mode: 448 });
+      for (const root of roots) {
+        r = runSync("ditto", [path7.join(tree, root), path7.join(stage, root)], { env, timeout: 9e5 });
+        if (!r.ok) throw fail("dmg-stage", r);
+      }
+      fs12.symlinkSync("/Applications", path7.join(stage, "Applications"));
+      src = stage;
+    }
+    r = runSync("hdiutil", ["create", "-quiet", "-volname", vol, "-srcfolder", src, "-format", "UDZO", "-ov", out], { env, timeout: 9e5 });
+    fs12.rmSync(stage, { recursive: true, force: true });
     if (!r.ok) throw fail("dmg-create", r);
     r = runSync("hdiutil", ["verify", "-quiet", out], { env, timeout: 6e5 });
     if (!r.ok) throw fail("dmg-verify", r);
-    fs11.mkdirSync(mnt, { recursive: true, mode: 448 });
+    fs12.mkdirSync(mnt, { recursive: true, mode: 448 });
     r = runSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mnt, out], { env, timeout: 3e5 });
     if (!r.ok) {
-      fs11.rmSync(mnt, { recursive: true, force: true });
+      fs12.rmSync(mnt, { recursive: true, force: true });
       throw fail("dmg-attach", r);
     }
     let detached = false;
@@ -1504,36 +1786,69 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       checkTree(ctx, mnt, state);
     } finally {
       detached = detach();
-      if (detached) fs11.rmSync(mnt, { recursive: true, force: true });
+      if (detached) fs12.rmSync(mnt, { recursive: true, force: true });
     }
     if (!detached) throw fail("dmg-detach", null);
+  }
+  function packUpdater(ctx, state, outDir, up) {
+    const w = workOf(ctx);
+    const fail = (step, m, resumable = true) => new StageError("signature-mismatch", `\u66F4\u65B0\u30A2\u30BB\u30C3\u30C8\u306E\u68B1\u5305\u304C\u5931\u6557\uFF08${step}\uFF09: ${String(m || "").trim().slice(-300)}`, { step, resumable });
+    const tgz = path7.join(outDir, up.archive);
+    const tenv = { ...env, COPYFILE_DISABLE: "1" };
+    let r = runSync("tar", ["-czf", tgz, "--uid", "0", "--gid", "0", "--numeric-owner", "-C", path7.join(w, "tree"), state.root], { env: tenv, timeout: 9e5 });
+    if (!r.ok) throw fail("updater-tar", r.stderr || r.message);
+    const check = path7.join(w, "check");
+    fs12.rmSync(check, { recursive: true, force: true });
+    fs12.mkdirSync(check, { recursive: true, mode: 448 });
+    try {
+      r = runSync("tar", ["-xzf", tgz, "-C", check], { env: tenv, timeout: 9e5 });
+      if (!r.ok) throw fail("updater-extract", r.stderr || r.message);
+      const own = (rel) => rel === state.root || rel.startsWith(`${state.root}/`);
+      checkTree(ctx, check, { ...state, files: state.files.filter(own), targets: state.targets.filter(own) });
+    } finally {
+      fs12.rmSync(check, { recursive: true, force: true });
+    }
+    let sig;
+    try {
+      const password = up.passwordFile ? fs12.readFileSync(up.passwordFile, "utf8").replace(/\r?\n$/, "") : "";
+      const secret = readSecretKey(fs12.readFileSync(up.keyFile, "utf8"), password);
+      sig = signFile(tgz, secret, { fileName: up.archive });
+      verifyFile(tgz, sig.encoded, up.publicKey);
+    } catch (e) {
+      throw new StageError("signing-key-unavailable", `\u66F4\u65B0\u30A2\u30BB\u30C3\u30C8\u306E\u7F72\u540D\u306E\u9375\u304C\u4F7F\u3048\u306A\u3044: ${e instanceof MinisignError ? e.message : "\u9375\u306E file \u304C\u8AAD\u3081\u306A\u3044"}`, { step: "updater-key", resumable: true });
+    }
+    fs12.writeFileSync(`${tgz}.sig`, sig.encoded, { mode: 384 });
+    const manifest = { version: ctx.job.version, notes: up.notes, pub_date: (/* @__PURE__ */ new Date()).toISOString().replace(/\.\d{3}Z$/, "Z"), platforms: { [up.target]: { signature: sig.encoded, url: up.url.replaceAll("{version}", ctx.job.version) } } };
+    fs12.writeFileSync(path7.join(outDir, up.manifest), `${JSON.stringify(manifest, null, 2)}
+`, { mode: 384 });
+    return [up.archive, `${up.archive}.sig`, up.manifest];
   }
   function packTarGz(ctx, state, out) {
     const w = workOf(ctx);
     const fail = (step, r2, resumable = true) => new StageError("signature-mismatch", `tar.gz \u306E\u68B1\u5305\u304C\u5931\u6557\uFF08${step}\uFF09: ${String(r2 && (r2.stderr || r2.message) || "").trim().slice(-300)}`, { step, resumable });
     if (state.layout !== "dir") throw fail("tar-layout", null, false);
-    const root = path6.join(w, "tree", state.root);
-    const names = fs11.readdirSync(root).sort();
+    const root = path7.join(w, "tree", state.root);
+    const names = fs12.readdirSync(root).sort();
     if (names.length === 0 || names.some((n) => n.startsWith("-"))) throw fail("tar-layout", null, false);
     const tenv = { ...env, COPYFILE_DISABLE: "1" };
     let r = runSync("tar", ["-czf", out, "--uid", "0", "--gid", "0", "--numeric-owner", "-C", root, ...names], { env: tenv, timeout: 9e5 });
     if (!r.ok) throw fail("tar-create", r);
-    const check = path6.join(w, "check");
-    fs11.rmSync(check, { recursive: true, force: true });
-    fs11.mkdirSync(path6.join(check, state.root), { recursive: true, mode: 448 });
+    const check = path7.join(w, "check");
+    fs12.rmSync(check, { recursive: true, force: true });
+    fs12.mkdirSync(path7.join(check, state.root), { recursive: true, mode: 448 });
     try {
-      r = runSync("tar", ["-xzf", out, "-C", path6.join(check, state.root)], { env: tenv, timeout: 9e5 });
+      r = runSync("tar", ["-xzf", out, "-C", path7.join(check, state.root)], { env: tenv, timeout: 9e5 });
       if (!r.ok) throw fail("tar-extract", r);
       checkTree(ctx, check, state);
     } finally {
-      fs11.rmSync(check, { recursive: true, force: true });
+      fs12.rmSync(check, { recursive: true, force: true });
     }
   }
   return {
     /** 展開の検査（全内容と CRC）。ここでは展開しない。 */
     async validating(ctx) {
       try {
-        await inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), layout: layoutOf(ctx) });
+        rootsOf(ctx, await inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), layout: layoutOf(ctx) }));
       } catch (e) {
         throw asArchiveError(e);
       }
@@ -1548,40 +1863,76 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
       const plan = planOf2(ctx.project);
       const w = workOf(ctx);
       const state = readSigned(ctx) ?? await signTree(ctx);
-      checkTree(ctx, path6.join(w, "tree"), state);
-      const outDir = path6.join(w, "out");
-      fs11.rmSync(outDir, { recursive: true, force: true });
-      fs11.mkdirSync(outDir, { recursive: true, mode: 448 });
+      checkTree(ctx, path7.join(w, "tree"), state);
+      const outDir = path7.join(w, "out");
+      fs12.rmSync(outDir, { recursive: true, force: true });
+      fs12.mkdirSync(outDir, { recursive: true, mode: 448 });
       const { format, name, volumeName } = outputOf(ctx);
-      const out = path6.join(outDir, name);
-      const ev = ctx.evidence && ctx.evidence.id !== ctx.job.id && Array.isArray(ctx.evidence.artifacts) ? ctx.evidence.artifacts[0] : null;
+      const out = path7.join(outDir, name);
+      const up = format === "dmg" ? ctx.project.output?.updater ?? null : null;
+      const names = up ? [name, up.archive, `${up.archive}.sig`, up.manifest] : [name];
+      if (new Set(names).size !== names.length) throw new StageError("signature-mismatch", "\u914D\u308B\u7269\u306E\u540D\u524D\u304C\u91CD\u306A\u3063\u3066\u3044\u308B", { step: "output-name", resumable: false });
+      const evs = ctx.evidence && ctx.evidence.id !== ctx.job.id && Array.isArray(ctx.evidence.artifacts) ? ctx.evidence.artifacts : [];
+      if (up && evs.length === names.length && evs.every((a, i) => a.name === names[i])) {
+        let same = true;
+        for (const a of evs) {
+          const src = path7.join(config.dataDir, "work", ctx.evidence.id, "out", a.name);
+          let size = -1;
+          try {
+            size = fs12.statSync(src).size;
+          } catch {
+          }
+          if (size !== a.bytes || await sha256File3(src) !== a.sha256) {
+            same = false;
+            break;
+          }
+        }
+        if (same) {
+          for (const a of evs) {
+            fs12.copyFileSync(path7.join(config.dataDir, "work", ctx.evidence.id, "out", a.name), path7.join(outDir, a.name));
+            fs12.chmodSync(path7.join(outDir, a.name), 256);
+          }
+          return { signing: { method: plan.method, verified: true }, artifacts: evs.map((a) => ({ name: a.name, sha256: a.sha256, bytes: a.bytes })) };
+        }
+      }
+      const ev = !up && evs.length ? evs[0] : null;
       if (ev && ev.name === name) {
-        const src = path6.join(config.dataDir, "work", ctx.evidence.id, "out", name);
+        const src = path7.join(config.dataDir, "work", ctx.evidence.id, "out", name);
         let size = -1;
         try {
-          size = fs11.statSync(src).size;
+          size = fs12.statSync(src).size;
         } catch {
         }
         if (size === ev.bytes && await sha256File3(src) === ev.sha256) {
-          fs11.copyFileSync(src, out);
-          fs11.chmodSync(out, 256);
+          fs12.copyFileSync(src, out);
+          fs12.chmodSync(out, 256);
           return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: ev.sha256, bytes: ev.bytes }] };
         }
       }
       if (format === "dmg") {
         packDmg(ctx, state, out, volumeName);
-        fs11.chmodSync(out, 256);
-        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs11.statSync(out).size }] };
+        if (up) {
+          fs12.chmodSync(out, 256);
+          const arts = [{ name, sha256: await sha256File3(out), bytes: fs12.statSync(out).size }];
+          for (const n of packUpdater(ctx, state, outDir, up)) {
+            const f = path7.join(outDir, n);
+            fs12.chmodSync(f, 256);
+            arts.push({ name: n, sha256: await sha256File3(f), bytes: fs12.statSync(f).size });
+          }
+          return { signing: { method: plan.method, verified: true }, artifacts: arts };
+        }
+        fs12.chmodSync(out, 256);
+        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs12.statSync(out).size }] };
       }
       if (format === "tar.gz") {
         packTarGz(ctx, state, out);
-        fs11.chmodSync(out, 256);
-        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs11.statSync(out).size }] };
+        fs12.chmodSync(out, 256);
+        return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs12.statSync(out).size }] };
       }
-      await packApp(path6.join(w, "tree", state.root), out);
-      const check = path6.join(w, "check");
-      fs11.rmSync(check, { recursive: true, force: true });
-      fs11.mkdirSync(check, { recursive: true, mode: 448 });
+      await packApp(path7.join(w, "tree", state.root), out);
+      const check = path7.join(w, "check");
+      fs12.rmSync(check, { recursive: true, force: true });
+      fs12.mkdirSync(check, { recursive: true, mode: 448 });
       try {
         await inspectZip(out, { maxBytes: ZIP_LIMIT, destination: check, layout: state.layout });
         checkTree(ctx, check, state);
@@ -1589,10 +1940,10 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
         if (e instanceof UsageError) throw new StageError("signature-mismatch", `\u68B1\u5305\u3057\u76F4\u3057\u305F\u7269\u304C\u8AAD\u3081\u306A\u3044: ${e.message}`, { step: "repack", resumable: true });
         throw e;
       } finally {
-        fs11.rmSync(check, { recursive: true, force: true });
+        fs12.rmSync(check, { recursive: true, force: true });
       }
-      fs11.chmodSync(out, 256);
-      return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs11.statSync(out).size }] };
+      fs12.chmodSync(out, 256);
+      return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File3(out), bytes: fs12.statSync(out).size }] };
     }
   };
 }
@@ -1601,7 +1952,7 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
 process.umask(63);
 try {
   const config = loadConfig(process.env.RELEASE_SERVICE_CONFIG ?? "");
-  const locate = (ctx, name) => path7.join(config.dataDir, "work", ctx.job.id, "out", path7.basename(name));
+  const locate = (ctx, name) => path8.join(config.dataDir, "work", ctx.job.id, "out", path8.basename(name));
   const svc = await start(config, { executors: { ...createExecutors({ config }), ...createPublishers({ backend: createGhBackend(), locate }) } });
   let closing = false;
   const shutdown = () => {

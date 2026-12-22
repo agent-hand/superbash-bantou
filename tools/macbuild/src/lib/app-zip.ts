@@ -75,6 +75,8 @@ function listZip(file, maxBytes, layout = 'app') {
     let at = centralAt;
     let expanded = 0;
     let root = null;
+    const roots = [];
+    const isAppName = (t) => t.endsWith('.app') && t !== '.app';
     for (let i = 0; i < count; i++) {
       const h = readAt(fd, 46, at, size);
       if (h.readUInt32LE(0) !== 0x02014b50) throw invalid('central header');
@@ -102,7 +104,9 @@ function listZip(file, maxBytes, layout = 'app') {
       names.set(canonical, entry.dir);
       const top = entry.parts[0];
       // layout: 'app' は頂が 1 つの Name.app/、'dir' は頂が 1 つの dir（名前は問わない）。
-      if ((layout === 'app' && (!top.endsWith('.app') || top === '.app')) || (root !== null && root !== top) || (entry.parts.length === 1 && !entry.dir)) throw invalid(layout === 'app' ? '頂は 1 つの Name.app/' : '頂は 1 つの dir');
+      // 'apps' は頂が複数の Name.app/（どの app を許すかは呼ぶ側が照合する）。
+      if (layout === 'apps' ? !isAppName(top) || (entry.parts.length === 1 && !entry.dir) : (layout === 'app' && !isAppName(top)) || (root !== null && root !== top) || (entry.parts.length === 1 && !entry.dir)) throw invalid(layout === 'app' ? '頂は 1 つの Name.app/' : layout === 'apps' ? '頂は Name.app/ だけ' : '頂は 1 つの dir');
+      if (!roots.includes(top)) roots.push(top);
       root = top;
       expanded += length;
       if (expanded > maxBytes) throw invalid('展開後の大きさの上限を超えた');
@@ -128,7 +132,7 @@ function listZip(file, maxBytes, layout = 'app') {
     for (let i = 1; i < ranges.length; i++) {
       if (ranges[i].localAt < ranges[i - 1].dataAt + ranges[i - 1].compressed) throw invalid('payload の範囲が重なる');
     }
-    return { root, entries };
+    return { root: roots[0] ?? root, roots, entries };
   } finally { fs.closeSync(fd); }
 }
 
@@ -177,7 +181,8 @@ async function packApp(app, output) {
     items.push({ p, name: name + (st.isDirectory() ? '/' : ''), dir: st.isDirectory(), mode: st.mode });
     if (st.isDirectory()) for (const namePart of fs.readdirSync(p).sort()) walk(path.join(p, namePart), name + '/' + namePart);
   };
-  walk(app, path.basename(app));
+  // app は 1 つの path か、頂に並べる複数の path。
+  for (const a of Array.isArray(app) ? app : [app]) walk(a, path.basename(a));
   if (items.length >= 65535) throw invalid('再 zip に zip64 が必要');
   const fd = fs.openSync(output, 'wx', 0o600);
   let offset = 0;

@@ -1,7 +1,10 @@
 // codesign の署名・確かめ・署名の種類の読み取り。identity は引数の 1 要素として渡す（shell を通さない）。
 // env には、呼ぶ側が秘密の変数を外した環境（secrets.scrubEnv）を渡す。
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { runSync, firstLine } from './proc.ts';
 
@@ -35,13 +38,15 @@ function isDir(p) {
  * identity の時は timestamp を付ける（noTimestamp なら `--timestamp=none`。offline の署名用）。
  * hardened runtime などの flag は元の署名から引き継ぐ（無条件には付けない）。
  * runtime: true の時だけ、hardened runtime を明示して付ける（未署名の入力に付ける経路）。
+ * keychain: identity を探す keychain の file を 1 つに決める（ad-hoc では付けない）。
  */
-function signArgs(target, { identity, entitlements, noTimestamp, runtime, preserve = true } = {}) {
+function signArgs(target, { identity, entitlements, noTimestamp, runtime, keychain, preserve = true } = {}) {
   const id = identity || '-';
   const args = ['--force', '--sign', id];
   if (preserve) args.push(PRESERVE);
   if (runtime === true) args.push('--options', 'runtime');
   if (id !== '-') args.push(noTimestamp ? '--timestamp=none' : '--timestamp');
+  if (id !== '-' && keychain) args.push('--keychain', keychain);
   if (entitlements) args.push('--entitlements', entitlements);
   args.push(target);
   return args;
@@ -93,4 +98,22 @@ function describe(target, { env } = {}) {
   return parseDescribe(`${r.stderr}\n${r.stdout}`);
 }
 
-export { CODESIGN, PRESERVE, signArgs, sign, verifyArgs, verify, parseDescribe, describe };
+/**
+ * 署名に使われた leaf の証明書（DER）の SHA-256（小文字の hex）。読めなければ null。
+ * `codesign -d --extract-certificates` で一時の dir に取り出し、読んだら消す。
+ */
+function leafSha256(target, { env, dir } = {}) {
+  let base = null;
+  try {
+    base = fs.mkdtempSync(path.join(dir ?? os.tmpdir(), 'leaf-'));
+    const r = runSync(CODESIGN, ['-d', `--extract-certificates=${path.join(base, 'c')}`, target], { env, timeout: 60_000 });
+    if (!r.ok) return null;
+    return crypto.createHash('sha256').update(fs.readFileSync(path.join(base, 'c0'))).digest('hex');
+  } catch {
+    return null;
+  } finally {
+    if (base) fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
+export { CODESIGN, PRESERVE, signArgs, sign, verifyArgs, verify, parseDescribe, describe, leafSha256 };
