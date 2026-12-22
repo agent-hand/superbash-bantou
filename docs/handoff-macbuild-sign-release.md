@@ -347,3 +347,24 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 3. 戻す時は `zsh ~/r10-sock-stage/r10-sock.sh rollback`（控え pre-r10s は本番に残してある）。
 4. 次は実際の Claude session から release を 1 回呼んで張り直しを確かめ、製品（Bantou Desktop・JAI TUI）の署名を 7391 経由で行う。
 - branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
+
+## 2026-12-23 08:59 追記: 写し（r10et、入口 17397）を片付けた（最新。上の「写しの片付け」は実施済み）
+
+### 実施内容
+- 利用者の指示で、mac200 で `zsh ~/r10-etest-stage/r10-etest.sh down` を実行し、`/tmp/r10sk` を消した。本番 7391・8443 には触れていない。
+
+### 確認できた事実（log は `.scratch/r20/mac200-etest-down1.log`）
+- down_exit=0・3 秒。17397 の待ち受け 0、`/var/db/superbash-release-r10et` 無し、launchd の r10et の job 0。
+- 本番は前後で同じ: service pid 84457、入口 pid 84518、config sha 先頭 88fe6c2007577882、tgz f1179777834a55ab、plist d0620a5ef03e0630、入口の socket は sign.sock、未完了 job 0・確立済み接続 0。控え pre-r10s は残っている。
+- 手元（開発機）に 17397 の待ち受け・ssh の転送 socket・試験用 claude の process は残っていない。
+
+### 残っている物（消していない）
+- mac200 の `~/r10-sock-stage`（rollback に必要）、`~/r10-etest-stage`・`~/r10-entry-stage`・`~/r10-par-stage`（試験の資材）。
+- 本番の台帳の試験 job job_B5PSWMQVJDAB（r10-hello-sk 0.1.0）。
+
+### 未実施・未検証（変わらず）
+- 本番で動いている実際の Claude session の張り直し、Bantou Desktop・JAI TUI の製品そのものの 7391 経由の署名、本番での rollback、`pkg/package.pre-r10s.restored-*` の片付けの実装。
+
+### 再開の手順
+- 写しが要る時は `zsh ~/r10-etest-stage/r10-etest.sh up` で作り直す。他は 1 つ上の追記の「再開の手順」と同じ。
+- branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
