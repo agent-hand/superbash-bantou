@@ -81,3 +81,13 @@
 - 失敗したジョブは `status` の `stage`・`error_code`・`blocker` を見る。原因を直した後、同じ要求を `submit` し直す。同じ（製品・版・mode・入力）は同じジョブとして扱われる。同じ版に別の入力は出せない（`version-input-conflict`）。
 - 外す時は 2 つの label を `launchctl bootout` し、plist を消す。`data/` は残す（台帳と監査の記録を消さない）。
 - **未検証**: OS の再起動からの復元と、console に誰も login していない状態での実行は、実機ではまだ確かめていない。
+
+## 7. 別マシンから事前登録なしで受ける配置（agent-hand/superbash#10。未適用・実機は未検証）
+
+2 節の「入口も受け渡し口も loopback、別マシンは ssh の port 転送」は R4 の実機検証の記録で、そのまま残す。この節は、既存の MCP 接続だけで（ssh の転送なしに）受付 → PUT → submit → status → prepare-download → GET を通すための配置の案を書く。手元の偽の署名実行系では通したが、署名用 Mac への適用・別端末からの実接続・実物の署名はまだ行っていない。
+
+- 変える物は 4 つ。(1) service と toolset を候補版へ差し替える。(2) 管理設定に別マシン用の socket（主体を 1 つ、mode 600）と `policies.<主体>` を足す。(3) 受け渡し口を署名用 Mac の LAN の住所 1 つで待ち受け、`upload.publicBase` を同じ住所の https にする（`0.0.0.0` では待ち受けない）。(4) 既存の MCP 入口から `release` の葉を出し、入口の user がその socket へ届くようにする。
+- (1)〜(3) は `ops/r10/r10-lan.sh`（`apply <tgz の sha256>`・`rollback`・`status`・`selftest`）と `ops/r10/r10-config.cjs` で行う。控えは `pkg/package.pre-r10`・`pkg/<tgz>.pre-r10`・`etc/config.json.pre-r10`。`rollback` は控えを消費せず、起動を確かめた後にだけ控えを別名へ退ける。(4) は script に入っていない。
+- 呼び出し元は `ops/r10/remote-sign.mjs`。受け渡し先の host が MCP の接続先と同じ時だけ送り、取得は一時名へ書いて SHA-256 と大きさが一致した後にだけ正の名前へ置く。同名の file が既にあれば消さずに失敗で終える。
+- 未完了の job: service は停止の合図で走っている工程を `interrupted` として残し、次の起動で止まった工程から続ける（差し替え前の版も同じ。code を読んで確かめた。差し替えを挟んだ実走は未検証）。ただし、未登録の製品の job が未完了のまま旧版へ戻すと、旧版には `policies` が無いので回復の時に `project-unknown` で止まる。`apply` と手動の `rollback` は、未完了の job が 0 件の時だけ進む。
+- **未決（決まるまで適用しない）**: 受け渡し口の証明書は自己署名で、SAN は loopback だけ。別マシンが追加設定なしで検証する方法（MCP の応答に証明書を載せて固定する案）は未実装。どの既存入口へ葉を足すか、認証の無い LAN の入口の主体へ実物の identity の利用を許すかも未決。認証の無い入口へ署名の機能を開ける事はしない。
