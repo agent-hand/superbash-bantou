@@ -162,12 +162,17 @@ export function loadConfig(file) {
 }
 
 /**
- * 解錠の helper は、root の持ち物で、symlink でなく、ほかの user が書けない事（置いてある dir も同じ）。
+ * 解錠の helper は、root の持ち物で、symlink でなく、ほかの user が書けない事（置いてある dir から / までの祖先も同じ。途中の dir を差し替えられないように）。
  * setup の入口と同じ条件を、サービスが設定を読む時にも見る。
  */
-function checkHelper(helper) {
-  if (path.normalize(helper) !== helper) bad('signing.helper は正規の絶対 path');
-  for (const [f, dir] of [[helper, false], [path.dirname(helper), true]]) {
+export function checkHelper(helper) {
+  if (!path.isAbsolute(helper) || helper.endsWith('/') || path.normalize(helper) !== helper) bad('signing.helper は正規の絶対 path');
+  const targets = [[helper, false]];
+  for (let d = path.dirname(helper); ; d = path.dirname(d)) {
+    targets.push([d, true]);
+    if (d === path.dirname(d)) break;
+  }
+  for (const [f, dir] of targets) {
     let st;
     try {
       st = fs.lstatSync(f);

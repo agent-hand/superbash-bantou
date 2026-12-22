@@ -160,8 +160,13 @@ function loadConfig(file) {
   return config;
 }
 function checkHelper(helper) {
-  if (path.normalize(helper) !== helper) bad("signing.helper \u306F\u6B63\u898F\u306E\u7D76\u5BFE path");
-  for (const [f, dir] of [[helper, false], [path.dirname(helper), true]]) {
+  if (!path.isAbsolute(helper) || helper.endsWith("/") || path.normalize(helper) !== helper) bad("signing.helper \u306F\u6B63\u898F\u306E\u7D76\u5BFE path");
+  const targets = [[helper, false]];
+  for (let d = path.dirname(helper); ; d = path.dirname(d)) {
+    targets.push([d, true]);
+    if (d === path.dirname(d)) break;
+  }
+  for (const [f, dir] of targets) {
     let st;
     try {
       st = fs.lstatSync(f);

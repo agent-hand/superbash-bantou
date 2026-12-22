@@ -34,7 +34,7 @@ test('loadConfig: signing.helper は root の持ち物だけを受ける', { ski
     fs.writeFileSync(mine, '#!/bin/sh\n', { mode: 0o755 });
     const link = path.join(dir, 'link');
     fs.symlinkSync(ROOT_BIN, link);
-    for (const [bad, why] of [[mine, /root の持ち物でない/], [link, /root の持ち物でない/], [path.join(dir, 'none'), /helper が無い/], ['/usr/bin/../bin/true', /正規の絶対 path/], ['/usr/bin', /root の持ち物でない/]]) {
+    for (const [bad, why] of [[mine, /root の持ち物でない/], [link, /root の持ち物でない/], [path.join(dir, 'none'), /helper が無い/], ['/usr/bin/../bin/true', /正規の絶対 path/], ['/usr/bin', /root の持ち物でない/], ['bin/true', /絶対 path/], ['/usr/bin/true/', /正規の絶対 path/]]) {
       write(bad);
       assert.throws(() => loadConfig(file), (e) => e instanceof ConfigError && why.test(e.message), bad);
     }
