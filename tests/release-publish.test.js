@@ -52,6 +52,16 @@ function fakeBackend(log, state = { releases: {}, files: {} }) {
       log.push(`put:${branch}`);
       state.files[`${repo}@${branch}:${p}`] = content;
     },
+    async fetchFileSha256(repo, branch, p) {
+      log.push('fetch-file');
+      const f = (state.blobs ?? {})[`${repo}@${branch}:${p}`];
+      return f === undefined ? null : f;
+    },
+    async putBinaryFile(repo, branch, p, file) {
+      log.push(`put-file:${branch}`);
+      state.blobs = state.blobs ?? {};
+      state.blobs[`${repo}@${branch}:${p}`] = state.corrupt ? 'x'.repeat(64) : sha(fs.readFileSync(file));
+    },
   };
 }
 
@@ -180,4 +190,69 @@ test('公開: 取り直した hash が違えば fetch-verify-failed で止まり
 
 test('Cask: 置き換えるのは {{version}}・{{sha256}}・{{url}} だけ', () => {
   assert.equal(renderCask('v={{version}} s={{sha256}} u={{url}} r=#{version} x={{other}}', { version: '1', sha256: 'ab', url: 'https://x.invalid/a' }), 'v=1 s=ab u=https://x.invalid/a r=#{version} x={{other}}');
+});
+
+// 配布物を release の asset ではなく、repository の branch の file として置く製品（tap の中の物を Cask が指す形）。
+const FILE_TEMPLATE = 'cask "demo" do\n  version "{{version}}"\n  sha256 "{{sha256}}"\n  url "file://#{Tap.fetch("acme", "tap").path}/dist/demo-#{version}-signed.zip"\nend\n';
+const fileDist = (over = {}) => ({
+  channel: 'verification', visibility: 'private', returnUrls: false,
+  files: { repo: 'acme/homebrew-tap', branch: 'verification', dir: 'dist' },
+  cask: { repo: 'acme/homebrew-tap', branch: 'verification', path: 'Casks/demo.rb', template: FILE_TEMPLATE },
+  ...over,
+});
+const BLOB = 'acme/homebrew-tap@verification:dist/';
+
+test('配置（files）: 配布物を検証用 branch の file として置き、Cask を書き、取り直して照合する。やり直しても置き直さない', async () => {
+  const log = [];
+  const backend = fakeBackend(log);
+  const s = setup(fileDist());
+  try {
+    const ex = createPublishers({ backend, locate: s.locate });
+    await s.run(ex, 'publishing');
+    assert.deepEqual(s.job.distribution.urls, []);
+    assert.match(s.job.distribution.ref, /^ref_[0-9a-f]{12}$/);
+    assert.equal(backend.state.blobs[BLOB + s.name], sha(s.body));
+    await s.run(ex, 'published');
+    assert.deepEqual(s.job.distribution.reconciled, { assets: 'match', cask: 'match', fetch: 'match' });
+    assert.ok(backend.state.files['acme/homebrew-tap@verification:Casks/demo.rb'].includes(sha(s.body)));
+    assert.deepEqual(log.filter((x) => x.startsWith('put')), ['put-file:verification', 'put:verification']);
+    assert.ok(!log.includes('create') && !log.includes('upload'));
+    await s.run(ex, 'publishing');
+    await s.run(ex, 'published');
+    assert.deepEqual(log.filter((x) => x.startsWith('put')), ['put-file:verification', 'put:verification']);
+  } finally {
+    rmTmp(s.dir);
+  }
+});
+
+test('配置（files）: 同じ場所に内容の違う物があれば上書きしない。置いた物の hash が違えば止める', async () => {
+  const s = setup(fileDist());
+  try {
+    const log = [];
+    const backend = fakeBackend(log, { releases: {}, files: {}, blobs: { [BLOB + s.name]: 'f'.repeat(64) } });
+    await fails(s.run(createPublishers({ backend, locate: s.locate }), 'publishing'), 'distribution-conflict', 'file-conflict', false);
+    assert.deepEqual(log.filter((x) => x.startsWith('put')), []);
+    const b2 = fakeBackend([], { releases: {}, files: {}, corrupt: true });
+    await fails(s.run(createPublishers({ backend: b2, locate: s.locate }), 'publishing'), 'publish-failed', 'file-verify', false);
+  } finally {
+    rmTmp(s.dir);
+  }
+});
+
+test('配置（files）: 登録値の検査（release と片方だけ・検証は安定版の branch へ書かない・repo と dir の形）', async () => {
+  for (const [over, re] of [
+    [{ release: { repo: 'acme/demo' } }, /片方だけ/],
+    [{ files: { repo: 'acme/homebrew-tap', branch: 'main', dir: 'dist' } }, /安定版の branch/],
+    [{ files: { repo: 'acme/homebrew-tap', branch: 'verification', dir: '../dist' } }, /files\.dir/],
+    [{ files: { repo: 'acme', branch: 'verification', dir: 'dist' } }, /files\.repo/],
+  ]) {
+    const s = setup(fileDist(over));
+    try {
+      const log = [];
+      await assert.rejects(s.run(createPublishers({ backend: fakeBackend(log), locate: s.locate }), 'publishing'), (e) => e instanceof StageError && e.step === 'config' && re.test(e.message));
+      assert.deepEqual(log, []);
+    } finally {
+      rmTmp(s.dir);
+    }
+  }
 });
