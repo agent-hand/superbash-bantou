@@ -55,7 +55,14 @@
 - 更新用の鍵（Tauri updater）は `<root>/etc/updater/`（サービス用の user だけ、0700・鍵は 0600）に置き、製品の `output.updater.keyFile` で指す。code 署名の keychain には入れない。
 - identity の差し替え（証明書の更新・別の identity への切替）: 途中のジョブが無い事を確かめ、`etc/signing/` を別名へ移して控えにし、`release-keychain-setup.json` の指紋を書き換えてから、setup をもう一度実行する。戻す時は、新しい `etc/signing/` を消して控えと元の json を戻す。差し替えの間、鍵を使う署名ジョブは `signing-key-unavailable` で止まる（`adhoc` の製品には影響しない）。
 - 実機で通した範囲（署名用 Mac、macOS 15.7、FileVault は off）: 合成の自己署名の証明書で、keychain の作成 → 限定 import → 解錠 → app・CLI・2 つの app の dmg と更新アセットの署名 → 施錠 → `launchctl kickstart -k` でのサービス再起動 → 再署名。
-- **未検証**: Mac 本体の再起動の後の再署名、console に誰も login していない状態での署名。実物の identity での署名は、本人が setup を実行した後に通し、通った結果をここに追記する。
+- 実物の identity で通した範囲（2026-12-22、同じ署名用 Mac）:
+  - setup は本人が 1 回だけ実行した。別の Mac の端末から `ssh -t <p12 の持ち主>@<署名用 Mac> sudo <libexec>/release-keychain-setup <identity.p12 の絶対 path>`。入力は 2 つで、順に sudo の login password、p12 の password。setup は p12 の持ち主を `SUDO_UID` で検査するので、p12 の持ち主とは別の user で ssh して sudo すると拒否される。画面共有越しの入力は届かない事があったので、端末（ssh -t）で行う。setup の成功の後、p12 は消えている。
+  - 以後は追加の認証なしで、別の Mac から MCP で upload → verify → status が通った。自己署名の identity の 2 製品（複数 app の dmg と Tauri updater の更新アセット、universal の CLI の tar.gz）で、`launchctl kickstart -k` でのサービス再起動の前後とも succeeded、終わりに keychain は施錠。
+  - 署名した物の確認: `codesign --verify --strict` が 0、hardened runtime、identifier、architecture、leaf 証明書が旧版の署名者と同じ事。
+  - 検証チャネルへの publish → Cask の取得と導入 → 起動 → 旧版からの `brew upgrade` を 2 製品で通した。Tauri updater の署名と `latest.json` は、製品の設定にある公開鍵で検証した。非公開の製品は非公開の repo と tap のままにした。
+  - `adhoc` の製品は、keychain の切替の後も verify が通る（鍵を使わないので影響を受けない）。
+- 復旧: サービスだけの再起動（`launchctl kickstart -k system/<label>`）の後は、何もしなくても署名できる（解錠用の乱数は file にあり、ジョブごとに解錠して施錠する）。setup をやり直す必要は無い。引数なしの `sudo release-keychain-setup` は検査だけをする。
+- **未検証**: Mac 本体の再起動の後の再署名、console に誰も login していない状態での署名（どちらも、稼働中の署名用 Mac を止めずには試せなかった。試した時は console に user が login していた）。サービスは system domain の LaunchDaemon で、検索先は専用の keychain 1 件だけなので GUI の login には依らない作りだが、実測するまで成功扱いにしない。
 
 ## 5. 配置の後の点検
 
