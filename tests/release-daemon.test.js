@@ -624,6 +624,48 @@ test('未登録の製品: 主体ごとの固定の署名ポリシーで受け、
   assert.deepEqual(makeConfig('/tmp/rsv-none').policies, {});
 });
 
+test('ジョブの参照の引き継ぎ（readAs）: 許された主体は前の主体のジョブを照会・取得・出し直しでき、逆向きと、許されていない主体は拒否のまま', async () => {
+  await withSvc(async (svc) => {
+    const body = Buffer.from('synthetic-archive-readas');
+    const id = await upload(svc, 'alice', body);
+    const s = call(svc, 'alice', 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', upload_id: id });
+    assert.equal(s.ok, true, JSON.stringify(s));
+    await svc.runner.idle();
+    assert.equal(call(svc, 'alice', 'status', { job_id: s.job_id }).state, 'succeeded');
+    // bob は alice のジョブを読める（照会・取得）
+    const st = call(svc, 'bob', 'status', { job_id: s.job_id });
+    assert.equal(st.ok, true, JSON.stringify(st));
+    assert.equal(st.state, 'succeeded');
+    assert.equal(call(svc, 'bob', 'prepare-download', { job_id: s.job_id }).ok, true);
+    // bob が同じ入力を出し直すと、alice のジョブをそのまま返す（重複させない・forbidden にしない）
+    const idB = await upload(svc, 'bob', body);
+    const sB = call(svc, 'bob', 'submit', { project: 'demo', version: '1.0.0', mode: 'verify', upload_id: idB });
+    assert.equal(sB.ok, true, JSON.stringify(sB));
+    assert.equal(sB.job_id, s.job_id);
+    // 逆向きは無い: alice は bob のジョブを読めない
+    const body2 = Buffer.from('synthetic-archive-readas-2');
+    const id2 = await upload(svc, 'bob', body2, { version: '2.0.0' });
+    const s2 = call(svc, 'bob', 'submit', { project: 'demo', version: '2.0.0', mode: 'verify', upload_id: id2 });
+    assert.equal(s2.ok, true, JSON.stringify(s2));
+    await svc.runner.idle();
+    assert.equal(call(svc, 'bob', 'status', { job_id: s2.job_id }).state, 'succeeded');
+    assert.equal(call(svc, 'alice', 'status', { job_id: s2.job_id }).error_code, 'job-not-found');
+    assert.equal(call(svc, 'alice', 'prepare-download', { job_id: s2.job_id }).error_code, 'job-not-found');
+    // 許されていない主体は読めない
+    assert.equal(call(svc, 'carol', 'status', { job_id: s.job_id }).error_code, 'job-not-found');
+    assert.equal(call(svc, 'carol', 'prepare-download', { job_id: s.job_id }).error_code, 'job-not-found');
+    // 参照だけに効く: 権限（grants）は増えない（bob に publish は無い）
+    assert.equal(call(svc, 'bob', 'submit', { project: 'demo', version: '1.0.0', mode: 'publish', upload_id: idB }).error_code, 'forbidden');
+  }, { executors: fakes([]), over: { readAs: { bob: ['alice'] } } });
+
+  // 設定: 形の不正を拒否する。書かなければ空
+  for (const bad of [{ 'Bad Name': ['alice'] }, { bob: [] }, { bob: ['bob'] }, { bob: 'alice' }, { bob: ['alice', 'alice'] }, { bob: ['Bad Name'] }, 1]) {
+    assert.throws(() => makeConfig('/tmp/rsv-none', { readAs: bad }), /管理設定が不正/, JSON.stringify(bad));
+  }
+  assert.deepEqual(makeConfig('/tmp/rsv-none').readAs, {});
+  assert.deepEqual(makeConfig('/tmp/rsv-none', { readAs: { bob: ['alice'] } }).readAs, { bob: ['alice'] });
+});
+
 test('受け渡し口の証明書: TLS を終端する設定では prepare-upload・prepare-download の応答に証明書が載り、その 1 枚に固定して送れる', async () => {
   const https = require('node:https');
   const { spawnSync } = require('node:child_process');

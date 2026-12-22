@@ -1,6 +1,6 @@
 // r10-sock-config.cjs の手元の試験（偽の config だけを使う）。使い方: node r10-sock-config-test.cjs <r10-sock-config.cjs>
 const fs = require('fs'), cp = require('child_process'), os = require('os'), path = require('path');
-const target = process.argv[2];
+const target = process.argv[2] || path.join(__dirname, 'r10-sock-config.cjs'); // 引数が無い時（node --test が拾った時）は同じ場所の物を試す
 const d = fs.mkdtempSync(path.join(os.tmpdir(), 'r10sock-'));
 const base = () => ({
   dataDir: '/x/data',
@@ -38,6 +38,7 @@ const checks = {
   nogrant_untouched: c.projects.nogrant.grants === undefined,
   upload_signing_same: JSON.stringify(c.upload) === JSON.stringify(o.upload) && JSON.stringify(c.signing) === JSON.stringify(o.signing) && c.dataDir === o.dataDir,
   file_mode_600: (fs.statSync(r1.f).mode & 0o777) === 0o600,
+  readAs_new_reads_old: JSON.stringify(c.readAs) === '{"r10-sign":["r4-remote"]}',
 };
 for (const [k, v] of Object.entries(checks)) { if (!v) fail += 1; console.log((v ? 'PASS' : 'FAIL') + ' ok:' + k); }
 run('rej-second-apply', c, OK, false);
@@ -48,6 +49,8 @@ const p5 = base(); p5.policies = { 'r4-remote': { kinds: ['cli-archive'] } };
 run('rej-old-has-policy', p5, OK, false);
 const p6 = base(); p6.projects['bantou-desktop'].signing = { method: 'adhoc' };
 run('rej-ref-shape', p6, OK, false);
+const p7 = base(); p7.readAs = { other: ['r4-remote'] };
+run('rej-readas-exists', p7, OK, false);
 fs.rmSync(d, { recursive: true, force: true });
 console.log('fail=' + fail);
 process.exit(fail ? 1 : 0);

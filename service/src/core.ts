@@ -42,6 +42,9 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
   const pin = tlsPin(config);
   const pinned = pin ? { tls: pin } : {};
   const can = (principal, p, perm) => Object.hasOwn(p.grants, principal) && p.grants[principal].includes(perm);
+  // ジョブの参照: 自分のジョブと、管理設定の readAs で読む事を許された主体のジョブ（入口の socket を替えた後も、前の主体の履歴を参照できるようにする。逆向きは許さない）。
+  const readAs = isObj(config.readAs) ? config.readAs : {};
+  const reads = (principal, owner) => owner === principal || (Object.hasOwn(readAs, principal) && readAs[principal].includes(owner));
 
   function prepareUpload(principal, a) {
     if (!str(a.project, RE.project) || !str(a.version, RE.version) || !KINDS.includes(a.kind) || !Number.isSafeInteger(a.bytes) || a.bytes <= 0 || !str(a.sha256, RE.sha256)) return INVALID();
@@ -90,7 +93,7 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
 
     const existing = store.findJob(a.project, a.version, a.mode, input.input_key);
     if (existing) {
-      if (existing.principal !== principal) return no('forbidden', '同じ入力のジョブを別の主体が持っている');
+      if (!reads(principal, existing.principal)) return no('forbidden', '同じ入力のジョブを別の主体が持っている');
       let state = existing.state;
       if (state === 'failed' && existing.blocker && existing.blocker.resumable) {
         // 済んでいない工程だけを続ける。
@@ -118,7 +121,7 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
   function status(principal, a) {
     if (!str(a.job_id, RE.job)) return INVALID();
     const j = store.getJob(a.job_id);
-    if (!j || j.principal !== principal) return no('job-not-found', '無い、またはほかの主体のジョブ');
+    if (!j || !reads(principal, j.principal)) return no('job-not-found', '無い、またはほかの主体のジョブ');
     const p = projectOf(j.project, j.principal);
     const out = { ok: true, job_id: j.id, project: j.project, version: j.version, mode: j.mode, state: j.state };
     if (j.stage) out.stage = j.stage;
@@ -148,7 +151,7 @@ export function createCore({ config, store, now = () => new Date(), wake = () =>
   function prepareDownload(principal, a) {
     if (!str(a.job_id, RE.job) || (a.name !== undefined && !str(a.name, RE.artifact))) return INVALID();
     const j = store.getJob(a.job_id);
-    if (!j || j.principal !== principal) return no('job-not-found', '無い、またはほかの主体のジョブ');
+    if (!j || !reads(principal, j.principal)) return no('job-not-found', '無い、またはほかの主体のジョブ');
     if (j.state !== 'succeeded') return no('job-not-succeeded', '完了（succeeded）したジョブの成果物だけ取得できる');
     const arts = j.artifacts ?? [];
     if (a.name === undefined && arts.length !== 1) return no('artifact-not-found', '成果物が 1 つでない時は name を渡す');

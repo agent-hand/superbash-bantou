@@ -133,6 +133,20 @@ function normalizeSigning(s) {
   };
 }
 
+/** ジョブの参照の引き継ぎ。{ 読む主体: [読まれる主体, ...] }。参照（status・prepare-download・同じ入力の出し直し）だけに効き、権限（grants）と固定ポリシーには効かない。 */
+function normalizeReadAs(r) {
+  if (r === undefined || r === null) return {};
+  if (!isObj(r)) bad('readAs');
+  const out = {};
+  for (const [who, list] of Object.entries(r)) {
+    if (!PRINCIPAL_RE.test(who)) bad(`readAs の主体 ${JSON.stringify(who)}`);
+    if (!Array.isArray(list) || list.length === 0 || list.some((x) => typeof x !== 'string' || !PRINCIPAL_RE.test(x) || x === who)) bad(`readAs.${who}`);
+    if (new Set(list).size !== list.length) bad(`readAs.${who} が重なっている`);
+    out[who] = [...list];
+  }
+  return out;
+}
+
 export function normalizeConfig(raw) {
   if (!isObj(raw)) bad('object でない');
   const dataDir = absPath(raw.dataDir, 'dataDir');
@@ -157,7 +171,7 @@ export function normalizeConfig(raw) {
   };
   const projects = {};
   for (const [id, p] of Object.entries(isObj(raw.projects) ? raw.projects : {})) projects[id] = normalizeProject(id, p);
-  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), signing: normalizeSigning(raw.signing), projects, policies: Object.fromEntries(Object.entries(isObj(raw.policies) ? raw.policies : {}).map(([who, p]) => [who, normalizePolicy(who, p)])) };
+  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), signing: normalizeSigning(raw.signing), readAs: normalizeReadAs(raw.readAs), projects, policies: Object.fromEntries(Object.entries(isObj(raw.policies) ? raw.policies : {}).map(([who, p]) => [who, normalizePolicy(who, p)])) };
 }
 
 /** 管理設定を読む。ほかの user が書ける file は読まない。 */

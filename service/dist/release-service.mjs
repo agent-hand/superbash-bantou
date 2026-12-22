@@ -128,6 +128,18 @@ function normalizeSigning(s) {
     home: absPath(s.home, "signing.home")
   };
 }
+function normalizeReadAs(r) {
+  if (r === void 0 || r === null) return {};
+  if (!isObj(r)) bad("readAs");
+  const out = {};
+  for (const [who, list] of Object.entries(r)) {
+    if (!PRINCIPAL_RE.test(who)) bad(`readAs \u306E\u4E3B\u4F53 ${JSON.stringify(who)}`);
+    if (!Array.isArray(list) || list.length === 0 || list.some((x) => typeof x !== "string" || !PRINCIPAL_RE.test(x) || x === who)) bad(`readAs.${who}`);
+    if (new Set(list).size !== list.length) bad(`readAs.${who} \u304C\u91CD\u306A\u3063\u3066\u3044\u308B`);
+    out[who] = [...list];
+  }
+  return out;
+}
 function normalizeConfig(raw) {
   if (!isObj(raw)) bad("object \u3067\u306A\u3044");
   const dataDir = absPath(raw.dataDir, "dataDir");
@@ -152,7 +164,7 @@ function normalizeConfig(raw) {
   };
   const projects = {};
   for (const [id, p] of Object.entries(isObj(raw.projects) ? raw.projects : {})) projects[id] = normalizeProject(id, p);
-  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, "retentionDays"), signing: normalizeSigning(raw.signing), projects, policies: Object.fromEntries(Object.entries(isObj(raw.policies) ? raw.policies : {}).map(([who, p]) => [who, normalizePolicy(who, p)])) };
+  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, "retentionDays"), signing: normalizeSigning(raw.signing), readAs: normalizeReadAs(raw.readAs), projects, policies: Object.fromEntries(Object.entries(isObj(raw.policies) ? raw.policies : {}).map(([who, p]) => [who, normalizePolicy(who, p)])) };
 }
 function loadConfig(file) {
   absPath(file, "\u7BA1\u7406\u8A2D\u5B9A\u306E\u5834\u6240");
@@ -353,6 +365,8 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
   const pin = tlsPin(config);
   const pinned = pin ? { tls: pin } : {};
   const can = (principal, p, perm) => Object.hasOwn(p.grants, principal) && p.grants[principal].includes(perm);
+  const readAs = isObj2(config.readAs) ? config.readAs : {};
+  const reads = (principal, owner) => owner === principal || Object.hasOwn(readAs, principal) && readAs[principal].includes(owner);
   function prepareUpload(principal, a) {
     if (!str(a.project, RE.project) || !str(a.version, RE.version) || !KINDS.includes(a.kind) || !Number.isSafeInteger(a.bytes) || a.bytes <= 0 || !str(a.sha256, RE.sha256)) return INVALID();
     const p = projectOf(a.project, principal);
@@ -394,7 +408,7 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
     if (!p.kinds.includes(input.kind)) return no("kind-not-allowed", "\u3053\u306E\u88FD\u54C1\u306B\u767B\u9332\u3055\u308C\u3066\u3044\u306A\u3044\u7A2E\u985E");
     const existing = store.findJob(a.project, a.version, a.mode, input.input_key);
     if (existing) {
-      if (existing.principal !== principal) return no("forbidden", "\u540C\u3058\u5165\u529B\u306E\u30B8\u30E7\u30D6\u3092\u5225\u306E\u4E3B\u4F53\u304C\u6301\u3063\u3066\u3044\u308B");
+      if (!reads(principal, existing.principal)) return no("forbidden", "\u540C\u3058\u5165\u529B\u306E\u30B8\u30E7\u30D6\u3092\u5225\u306E\u4E3B\u4F53\u304C\u6301\u3063\u3066\u3044\u308B");
       let state = existing.state;
       if (state === "failed" && existing.blocker && existing.blocker.resumable) {
         store.updateJob(existing.id, { state: "queued", resume_stage: existing.blocker.stage, error_code: null, error: null, blocker: null });
@@ -419,7 +433,7 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
   function status(principal, a) {
     if (!str(a.job_id, RE.job)) return INVALID();
     const j = store.getJob(a.job_id);
-    if (!j || j.principal !== principal) return no("job-not-found", "\u7121\u3044\u3001\u307E\u305F\u306F\u307B\u304B\u306E\u4E3B\u4F53\u306E\u30B8\u30E7\u30D6");
+    if (!j || !reads(principal, j.principal)) return no("job-not-found", "\u7121\u3044\u3001\u307E\u305F\u306F\u307B\u304B\u306E\u4E3B\u4F53\u306E\u30B8\u30E7\u30D6");
     const p = projectOf(j.project, j.principal);
     const out = { ok: true, job_id: j.id, project: j.project, version: j.version, mode: j.mode, state: j.state };
     if (j.stage) out.stage = j.stage;
@@ -443,7 +457,7 @@ function createCore({ config, store, now = () => /* @__PURE__ */ new Date(), wak
   function prepareDownload(principal, a) {
     if (!str(a.job_id, RE.job) || a.name !== void 0 && !str(a.name, RE.artifact)) return INVALID();
     const j = store.getJob(a.job_id);
-    if (!j || j.principal !== principal) return no("job-not-found", "\u7121\u3044\u3001\u307E\u305F\u306F\u307B\u304B\u306E\u4E3B\u4F53\u306E\u30B8\u30E7\u30D6");
+    if (!j || !reads(principal, j.principal)) return no("job-not-found", "\u7121\u3044\u3001\u307E\u305F\u306F\u307B\u304B\u306E\u4E3B\u4F53\u306E\u30B8\u30E7\u30D6");
     if (j.state !== "succeeded") return no("job-not-succeeded", "\u5B8C\u4E86\uFF08succeeded\uFF09\u3057\u305F\u30B8\u30E7\u30D6\u306E\u6210\u679C\u7269\u3060\u3051\u53D6\u5F97\u3067\u304D\u308B");
     const arts = j.artifacts ?? [];
     if (a.name === void 0 && arts.length !== 1) return no("artifact-not-found", "\u6210\u679C\u7269\u304C 1 \u3064\u3067\u306A\u3044\u6642\u306F name \u3092\u6E21\u3059");
