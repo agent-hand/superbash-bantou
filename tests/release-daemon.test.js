@@ -584,6 +584,30 @@ test('未登録の製品: 主体ごとの固定の署名ポリシーで受け、
     // 取得は、自分のジョブだけ
     assert.equal(call(svc, 'alice', 'prepare-download', { job_id: s.job_id }).ok, true);
     assert.equal(call(svc, 'alice', 'prepare-download', { job_id: s2.job_id }).error_code, 'job-not-found');
+    // 台帳に publish の行が直接あっても、runner は未登録の製品を公開しない
+    const u0 = svc.store.getUpload(id);
+    svc.store.insertJob({ id: 'job-direct-publish', principal: 'alice', project: args.project, version: args.version, mode: 'publish', input_key: 'direct@alice', upload_id: id, kind: u0.kind, input_sha256: u0.sha256, input_bytes: u0.bytes });
+    svc.runner.wake();
+    await svc.runner.idle();
+    const direct = svc.store.getJob('job-direct-publish');
+    assert.equal(direct.state, 'failed', JSON.stringify(direct));
+    assert.equal(direct.error_code, 'forbidden');
+    assert.equal(direct.stage, 'validating');
+    assert.equal(direct.blocker.resumable, false);
+    // 掃除: 期限前の download は残し、期限を過ぎた pending だけを expired にして監査に残す
+    const { sweepUploads } = require('../service/src/receiver.ts');
+    const sweepCfg = { retentionDays: 36500 };
+    const live = svc.store.downloadsIn('pending');
+    assert.ok(live.length >= 1);
+    sweepUploads({ config: sweepCfg, store: svc.store, now: () => new Date(0) });
+    assert.equal(svc.store.downloadsIn('pending').length, live.length);
+    sweepUploads({ config: sweepCfg, store: svc.store, now: () => new Date('2099-01-01T00:00:00Z') });
+    assert.equal(svc.store.downloadsIn('pending').length, 0);
+    const gone = svc.store.downloadsIn('expired').map((d) => d.id);
+    for (const d of live) {
+      assert.ok(gone.includes(d.id));
+      assert.ok(svc.store.auditRows().some((r) => r.op === 'download-expired' && r.subject === d.id));
+    }
   }, { executors: fakes([], { signing }), over: { policies } });
 
   // 設定: ポリシーには権限・配布・updater を書けない。主体の名前も検査する
