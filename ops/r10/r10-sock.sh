@@ -187,7 +187,9 @@ apply() {
   active=$(unfinished)
   [ "$active" = 0 ] || { echo "終わっていない job がある、または台帳が読めない（${active:-読めない}）。何も変えていない"; return 1; }
   est=$(established)
-  [ "$est" = 0 ] || { echo "$EPORT・$UPORT に確立済みの接続がある（$est 本）。何も変えていない"; return 1; }
+  # 既定は拒否。R10S_ALLOW_EST=1 を明示した時だけ、確立済みの接続（idle の keep-alive）を切って進める
+  if [ "$est" != 0 ] && [ "${R10S_ALLOW_EST:-}" != 1 ]; then echo "$EPORT・$UPORT に確立済みの接続がある（$est 本）。何も変えていない"; return 1; fi
+  [ "$est" = 0 ] || echo "allow_established=$est（R10S_ALLOW_EST=1。入口の起動し直しで切れる）"
   echo 'active_jobs=0 established=0'
   # 新しい plist を stage で作り、差が socket の 1 か所だけである事を確かめる（本体にはまだ触れない）
   local pc=$STAGE/entry.plist.cur pn=$STAGE/entry.plist.new nd
