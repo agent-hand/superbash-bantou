@@ -9,7 +9,7 @@ import { status } from './command/status.ts';
 export const main = defineCommand({
   meta: {
     name: 'release',
-    version: "0.8.0",
+    version: "0.9.0",
     description:
       "認可済みのリリースの受付と照会の窓口。常駐サービスへ頼むだけで、この command 自身は build・署名・公開をしない。署名方式・entitlements・配布先は製品の登録で決まり、引数では受けない。鍵・公開の資格・非公開の配布先は出力に出さない。",
   },

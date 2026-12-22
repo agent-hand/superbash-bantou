@@ -1,8 +1,10 @@
 # superbash-bantou
 
-[superbash](https://github.com/agent-hand/superbash) の toolset（0.8.0）。mac でしか出来ない build（Tauri）と codesign の署名（`macbuild` の下に `info`・`tauri`・`sign`・`upload`・`release`）、npm の package の公開と GitHub・Gitea の repo・release の作成（`npm`・`github`・`gitea` の下のサブコマンド）を、MCP の道具 `superbash-command` の command として出す。
+[superbash](https://github.com/agent-hand/superbash) の toolset（0.9.0）。mac でしか出来ない build（Tauri）と codesign の署名（`macbuild` の下に `info`・`tauri`・`sign`・`upload`・`release`）、npm の package の公開と GitHub・Gitea の repo・release の作成（`npm`・`github`・`gitea` の下のサブコマンド）を、MCP の道具 `superbash-command` の command として出す。
 
 **使える superbash の版: 0.2.0 以上。** 0.3.0 以降の manifest は入れ子のサブコマンド（superbash 0.2.0 で対応）で書いてあり、0.1.x は読めない（群に `spec` が無いので「形が不正」で止まるか、`subcommands` を黙って捨てる）。呼ぶ名前は `macbuild info` のように空白で区切った並び。
+
+0.9.0 は、リリースサービスが証明書で署名する時に、署名専用の file 型 keychain を使うようにした版。管理設定の `signing`（keychain・secret の file・解錠 helper・専用の HOME）と、製品ごとの証明書の指紋（`certSha1`・`certSha256`）で identity を 1 件に決め、job の間だけ helper で解錠し、終われば施錠する。署名した leaf の証明書は SHA-256 で照合する。keychain を作る管理用の command は `service/keychain/release-keychain-setup`。入口の command の名前・引数・出力・終了 code は 0.8.0 と同じ。ad-hoc の経路は変えていない。運用は `docs/release-service-ops.md` の 4 章。
 
 0.8.0 は、tool `release`（`prepare-upload`・`submit`・`status`）を追加した版。署名用 Mac のリリースサービスに、成果物の受付・ジョブの登録・状態の照会を頼む。Git 無しの入力はアップロード ID と hash で固定する。サービスが無い host では終了 code 4 で何もしない。0.6.x・0.7.0 の command の名前・引数・出力・終了 code は変えていない。仕様は `docs/release-service.md`、運用は `docs/release-service-ops.md`。
 
