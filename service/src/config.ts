@@ -11,6 +11,9 @@ export const FORMATS = Object.freeze(['zip', 'dmg', 'tar.gz']);
 
 const OUTPUT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
 const VOLUME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,26}$/;
+const APP_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}\.app$/;
+const TARGET_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const URL_RE = /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._~\/+-]*$/;
 
 const SHA1_RE = /^[0-9A-Fa-f]{40}$/;
 const SHA256_RE = /^[0-9A-Fa-f]{64}$/;
@@ -60,6 +63,26 @@ function normalizeProject(id, p) {
   if (format === 'tar.gz' && p.kinds.some((k) => k !== 'cli-archive')) bad(`projects.${id}.output.format: tar.gz は cli-archive だけ`);
   if (o.name !== undefined && (typeof o.name !== 'string' || !OUTPUT_NAME_RE.test(o.name.replaceAll('{version}', '0')) || o.name.includes('..') || !o.name.endsWith(`.${format}`))) bad(`projects.${id}.output.name`);
   if (o.volumeName !== undefined && (typeof o.volumeName !== 'string' || !VOLUME_RE.test(o.volumeName))) bad(`projects.${id}.output.volumeName`);
+  // 複数の app を 1 つの dmg に入れる製品（先頭が主 app）と、Tauri updater の更新アセット。どちらも dmg だけ。
+  let apps = null;
+  if (o.apps !== undefined) {
+    if (format !== 'dmg' || !Array.isArray(o.apps) || o.apps.length < 2 || o.apps.length > 8 || o.apps.some((a) => typeof a !== 'string' || !APP_RE.test(a)) || new Set(o.apps.map((a) => a.toLowerCase())).size !== o.apps.length) bad(`projects.${id}.output.apps`);
+    apps = [...o.apps];
+  }
+  let updater = null;
+  if (o.updater !== undefined) {
+    const u = o.updater;
+    const at = `projects.${id}.output.updater`;
+    if (format !== 'dmg' || !isObj(u)) bad(at);
+    if (typeof u.archive !== 'string' || !OUTPUT_NAME_RE.test(u.archive) || u.archive.includes('..') || !u.archive.endsWith('.app.tar.gz')) bad(`${at}.archive`);
+    if (typeof u.manifest !== 'string' || !OUTPUT_NAME_RE.test(u.manifest) || u.manifest.includes('..') || !u.manifest.endsWith('.json')) bad(`${at}.manifest`);
+    if (typeof u.target !== 'string' || !TARGET_RE.test(u.target)) bad(`${at}.target`);
+    if (typeof u.url !== 'string' || !URL_RE.test(u.url.replaceAll('{version}', '0'))) bad(`${at}.url`);
+    if (typeof u.publicKey !== 'string' || !/^[A-Za-z0-9+/=]{40,400}$/.test(u.publicKey)) bad(`${at}.publicKey`);
+    if (u.notes !== undefined && (typeof u.notes !== 'string' || u.notes.length > 2000)) bad(`${at}.notes`);
+    // 鍵と password は file の場所だけを登録する（値は設定に書かない）。
+    updater = { archive: u.archive, manifest: u.manifest, target: u.target, url: u.url, publicKey: u.publicKey, notes: u.notes ?? '', keyFile: absPath(u.keyFile, `${at}.keyFile`), passwordFile: u.passwordFile === undefined ? null : absPath(u.passwordFile, `${at}.passwordFile`) };
+  }
   const d = isObj(p.distribution) ? p.distribution : {};
   const visibility = d.visibility ?? 'private';
   if (visibility !== 'public' && visibility !== 'private') bad(`projects.${id}.distribution.visibility`);
@@ -70,7 +93,7 @@ function normalizeProject(id, p) {
     maxBytes: posInt(p.maxBytes, `projects.${id}.maxBytes`),
     arch: Array.isArray(p.arch) ? [...p.arch] : null,
     signing,
-    output: { format, name: o.name ?? null, volumeName: o.volumeName ?? null },
+    output: { format, name: o.name ?? null, volumeName: o.volumeName ?? null, ...(apps ? { apps } : {}), ...(updater ? { updater } : {}) },
     grants,
     distribution: { ...d, channel: typeof d.channel === 'string' ? d.channel : 'verification', visibility, returnUrls },
   };

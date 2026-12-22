@@ -10,6 +10,7 @@ import { inspectZip, packApp } from '../../tools/macbuild/src/lib/app-zip.ts';
 import * as codesign from '../../tools/macbuild/src/lib/codesign.ts';
 import { UsageError } from '../../tools/macbuild/src/lib/errors.ts';
 import { runSync } from '../../tools/macbuild/src/lib/proc.ts';
+import { MinisignError, readSecretKey, signFile, verifyFile } from './minisign.ts';
 import { StageError } from './runner.ts';
 
 const ZIP_LIMIT = 0xffffffff - 1;
@@ -80,7 +81,8 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
   const limitOf = (project) => Math.min(project.maxBytes * 8, ZIP_LIMIT);
 
   function layoutOf(ctx) {
-    const layout = LAYOUT[ctx.input.kind];
+    // 複数の app を登録した製品の app は、頂に複数の Name.app を持つ形（'apps'）。
+    const layout = LAYOUT[ctx.input.kind] === 'app' && ctx.project.output?.apps ? 'apps' : LAYOUT[ctx.input.kind];
     if (!layout) throw new StageError('archive-invalid', 'この種類の入力は署名の対象でない', { resumable: false });
     return layout;
   }
@@ -128,6 +130,15 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
     return inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), destination, layout: layoutOf(ctx) });
   }
 
+  /** 署名の対象の頂（先頭が主）。複数 app の製品は、頂の app が登録とちょうど同じ時だけ通す。 */
+  function rootsOf(ctx, archive) {
+    if (layoutOf(ctx) !== 'apps') return [archive.root];
+    const want = ctx.project.output.apps;
+    const got = [...(archive.roots ?? [])].sort();
+    if (got.length !== want.length || [...want].sort().some((a, i) => a !== got[i])) throw new StageError('archive-invalid', '頂の app が登録と違う', { resumable: false });
+    return [...want];
+  }
+
   function asArchiveError(e) {
     if (e instanceof UsageError) return new StageError('archive-invalid', e.message, { resumable: false });
     return e;
@@ -160,9 +171,12 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
       throw asArchiveError(e);
     }
     const layout = layoutOf(ctx);
-    const files = machOFiles(path.join(tree, archive.root)).map((r) => `${archive.root}/${r}`);
+    const roots = rootsOf(ctx, archive);
+    const perRoot = roots.map((root) => machOFiles(path.join(tree, root)).map((r) => `${root}/${r}`));
+    if (perRoot.some((f) => f.length === 0)) throw new StageError('archive-invalid', '署名する実行 file（Mach-O）が無い', { resumable: false });
+    const files = perRoot.flat();
     if (files.length === 0) throw new StageError('archive-invalid', '署名する実行 file（Mach-O）が無い', { resumable: false });
-    const targets = layout === 'app' ? [...files, archive.root] : files;
+    const targets = layout === 'dir' ? files : roots.flatMap((root, i) => [...perRoot[i], root]);
     for (const rel of targets) {
       if (ctx.signal.aborted) throw new StageError('interrupted', '中断', { resumable: true });
       const s = tool.sign(path.join(tree, rel), { identity: plan.identity ?? '-', keychain: plan.method === 'adhoc' ? undefined : kc.keychain, noTimestamp: plan.method !== 'developer-id', runtime: ctx.project.signing.runtime === true, env: plan.env });
@@ -172,7 +186,7 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
         throw new StageError('signing-failed', `署名が失敗: ${msg}`, { step: 'codesign', resumable: true });
       }
     }
-    const state = { root: archive.root, layout, files, targets };
+    const state = { root: roots[0], roots, layout, files, targets };
     fs.writeFileSync(path.join(w, 'signed.json'), JSON.stringify(state), { mode: 0o600 });
     return state;
   }
@@ -226,9 +240,10 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
     const w = workOf(ctx);
     const tree = path.join(w, 'tree');
     const fail = (step, r, resumable = true) => new StageError('signature-mismatch', `dmg の梱包が失敗（${step}）: ${String((r && (r.stderr || r.message)) || '').trim().slice(-300)}`, { step, resumable });
-    if (state.layout !== 'app') throw fail('dmg-layout', null, false);
+    if (state.layout !== 'app' && state.layout !== 'apps') throw fail('dmg-layout', null, false);
+    const roots = state.roots ?? [state.root];
     const entries = fs.readdirSync(tree);
-    if (entries.length !== 1 || entries[0] !== state.root) throw fail('dmg-layout', null, false);
+    if (entries.length !== roots.length || roots.some((x) => !entries.includes(x))) throw fail('dmg-layout', null, false);
     const mnt = path.join(w, 'check');
     const detach = () => {
       if (runSync('hdiutil', ['detach', '-quiet', mnt], { env, timeout: 120_000 }).ok) return true;
@@ -237,7 +252,22 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
     if (fs.existsSync(mnt)) detach(); // 前の実行が mount を残していれば外す
     fs.rmSync(mnt, { recursive: true, force: true });
     const vol = volumeName ?? state.root.replace(/\.app$/, '');
-    let r = runSync('hdiutil', ['create', '-quiet', '-volname', vol, '-srcfolder', tree, '-format', 'UDZO', '-ov', out], { env, timeout: 900_000 });
+    // 複数 app の dmg は、app の写しと /Applications へのリンクを並べた dir から作る（署名した tree にはリンクを足さない）。
+    let src = tree;
+    let r;
+    const stage = path.join(w, 'stage');
+    fs.rmSync(stage, { recursive: true, force: true });
+    if (state.layout === 'apps') {
+      fs.mkdirSync(stage, { recursive: true, mode: 0o700 });
+      for (const root of roots) {
+        r = runSync('ditto', [path.join(tree, root), path.join(stage, root)], { env, timeout: 900_000 });
+        if (!r.ok) throw fail('dmg-stage', r);
+      }
+      fs.symlinkSync('/Applications', path.join(stage, 'Applications'));
+      src = stage;
+    }
+    r = runSync('hdiutil', ['create', '-quiet', '-volname', vol, '-srcfolder', src, '-format', 'UDZO', '-ov', out], { env, timeout: 900_000 });
+    fs.rmSync(stage, { recursive: true, force: true });
     if (!r.ok) throw fail('dmg-create', r);
     r = runSync('hdiutil', ['verify', '-quiet', out], { env, timeout: 600_000 });
     if (!r.ok) throw fail('dmg-verify', r);
@@ -255,6 +285,43 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
       if (detached) fs.rmSync(mnt, { recursive: true, force: true });
     }
     if (!detached) throw fail('dmg-detach', null);
+  }
+
+  /**
+   * Tauri updater の更新アセット: 主 app だけの tar.gz・その署名（.sig）・manifest（latest.json の形）を out に作る。
+   * tar.gz は展開し直して署名を確かめ、.sig は登録された公開鍵で確かめてから返す。鍵と password は message に載せない。
+   */
+  function packUpdater(ctx, state, outDir, up) {
+    const w = workOf(ctx);
+    const fail = (step, m, resumable = true) => new StageError('signature-mismatch', `更新アセットの梱包が失敗（${step}）: ${String(m || '').trim().slice(-300)}`, { step, resumable });
+    const tgz = path.join(outDir, up.archive);
+    const tenv = { ...env, COPYFILE_DISABLE: '1' };
+    let r = runSync('tar', ['-czf', tgz, '--uid', '0', '--gid', '0', '--numeric-owner', '-C', path.join(w, 'tree'), state.root], { env: tenv, timeout: 900_000 });
+    if (!r.ok) throw fail('updater-tar', r.stderr || r.message);
+    const check = path.join(w, 'check');
+    fs.rmSync(check, { recursive: true, force: true });
+    fs.mkdirSync(check, { recursive: true, mode: 0o700 });
+    try {
+      r = runSync('tar', ['-xzf', tgz, '-C', check], { env: tenv, timeout: 900_000 });
+      if (!r.ok) throw fail('updater-extract', r.stderr || r.message);
+      const own = (rel) => rel === state.root || rel.startsWith(`${state.root}/`);
+      checkTree(ctx, check, { ...state, files: state.files.filter(own), targets: state.targets.filter(own) });
+    } finally {
+      fs.rmSync(check, { recursive: true, force: true });
+    }
+    let sig;
+    try {
+      const password = up.passwordFile ? fs.readFileSync(up.passwordFile, 'utf8').replace(/\r?\n$/, '') : '';
+      const secret = readSecretKey(fs.readFileSync(up.keyFile, 'utf8'), password);
+      sig = signFile(tgz, secret, { fileName: up.archive });
+      verifyFile(tgz, sig.encoded, up.publicKey);
+    } catch (e) {
+      throw new StageError('signing-key-unavailable', `更新アセットの署名の鍵が使えない: ${e instanceof MinisignError ? e.message : '鍵の file が読めない'}`, { step: 'updater-key', resumable: true });
+    }
+    fs.writeFileSync(`${tgz}.sig`, sig.encoded, { mode: 0o600 });
+    const manifest = { version: ctx.job.version, notes: up.notes, pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), platforms: { [up.target]: { signature: sig.encoded, url: up.url.replaceAll('{version}', ctx.job.version) } } };
+    fs.writeFileSync(path.join(outDir, up.manifest), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+    return [up.archive, `${up.archive}.sig`, up.manifest];
   }
 
   /** 署名した CLI の root の中身を頂に置いた tar.gz にし、展開し直して署名をもう一度確かめる（所有者の名前は入れない）。 */
@@ -284,7 +351,7 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
     /** 展開の検査（全内容と CRC）。ここでは展開しない。 */
     async validating(ctx) {
       try {
-        await inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), layout: layoutOf(ctx) });
+        rootsOf(ctx, await inspectZip(ctx.input.path, { maxBytes: limitOf(ctx.project), layout: layoutOf(ctx) }));
       } catch (e) {
         throw asArchiveError(e);
       }
@@ -309,7 +376,35 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
       const out = path.join(outDir, name);
       // publish は、同じ入力の verify が合格した成果物をそのまま配る（梱包し直すと別の byte 列になる）。
       // 台帳の名前・大きさ・hash と合う物が残っている時だけ使い、無ければ下で梱包する。
-      const ev = ctx.evidence && ctx.evidence.id !== ctx.job.id && Array.isArray(ctx.evidence.artifacts) ? ctx.evidence.artifacts[0] : null;
+      const up = format === 'dmg' ? (ctx.project.output?.updater ?? null) : null;
+      const names = up ? [name, up.archive, `${up.archive}.sig`, up.manifest] : [name];
+      if (new Set(names).size !== names.length) throw new StageError('signature-mismatch', '配る物の名前が重なっている', { step: 'output-name', resumable: false });
+      const evs = ctx.evidence && ctx.evidence.id !== ctx.job.id && Array.isArray(ctx.evidence.artifacts) ? ctx.evidence.artifacts : [];
+      // 更新アセットのある製品は、全部の成果物が台帳どおりに残っている時だけ、まとめてそのまま使う。
+      if (up && evs.length === names.length && evs.every((a, i) => a.name === names[i])) {
+        let same = true;
+        for (const a of evs) {
+          const src = path.join(config.dataDir, 'work', ctx.evidence.id, 'out', a.name);
+          let size = -1;
+          try {
+            size = fs.statSync(src).size;
+          } catch {
+            // 残っていなければ梱包する
+          }
+          if (size !== a.bytes || (await sha256File(src)) !== a.sha256) {
+            same = false;
+            break;
+          }
+        }
+        if (same) {
+          for (const a of evs) {
+            fs.copyFileSync(path.join(config.dataDir, 'work', ctx.evidence.id, 'out', a.name), path.join(outDir, a.name));
+            fs.chmodSync(path.join(outDir, a.name), 0o400);
+          }
+          return { signing: { method: plan.method, verified: true }, artifacts: evs.map((a) => ({ name: a.name, sha256: a.sha256, bytes: a.bytes })) };
+        }
+      }
+      const ev = !up && evs.length ? evs[0] : null;
       if (ev && ev.name === name) {
         const src = path.join(config.dataDir, 'work', ctx.evidence.id, 'out', name);
         let size = -1;
@@ -326,6 +421,16 @@ export function createExecutors({ config, tool = codesign, platform = process.pl
       }
       if (format === 'dmg') {
         packDmg(ctx, state, out, volumeName);
+        if (up) {
+          fs.chmodSync(out, 0o400);
+          const arts = [{ name, sha256: await sha256File(out), bytes: fs.statSync(out).size }];
+          for (const n of packUpdater(ctx, state, outDir, up)) {
+            const f = path.join(outDir, n);
+            fs.chmodSync(f, 0o400);
+            arts.push({ name: n, sha256: await sha256File(f), bytes: fs.statSync(f).size });
+          }
+          return { signing: { method: plan.method, verified: true }, artifacts: arts };
+        }
         fs.chmodSync(out, 0o400);
         return { signing: { method: plan.method, verified: true }, artifacts: [{ name, sha256: await sha256File(out), bytes: fs.statSync(out).size }] };
       }
