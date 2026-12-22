@@ -171,7 +171,7 @@ test('setup: 失敗の記録（logFile へ 1 行ずつ追記。設定の logFile
     record('拒否・失敗: import が失敗\n2 行目');
     const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
     assert.equal(lines.length, 2);
-    assert.match(lines[0], /^\d{4}-\d\d-\d\dT[\d:.]+Z pid=\d+ 開始: p12=あり$/);
+    assert.match(lines[0], /^\d{4}-\d\d-\d\dT[\d:.]+Z op=[0-9a-f]{8} pid=\d+ 開始: p12=あり$/);
     assert.match(lines[1], /拒否・失敗: import が失敗 2 行目$/);
     assert.equal(fs.statSync(file).mode & 0o077, 0);
     // 書けない先でも止まらない（syslog へ回る）。

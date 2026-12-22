@@ -256,11 +256,12 @@ function readP12Stdin() {
  * 設定の logFile が分かった後はその file へ追記し、分かる前と書けない時は syslog（logger）へ出す。記録の失敗では止めない。
  */
 function makeRecord(state) {
+  const op = state.op ?? crypto.randomBytes(4).toString('hex');
   return (m) => {
-    const text = String(m).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 400);
+    const text = `op=${op} pid=${process.pid} ${String(m).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 400)}`;
     try {
       if (state.logFile) {
-        fs.appendFileSync(state.logFile, `${new Date().toISOString()} pid=${process.pid} ${text}\n`, { mode: 0o600 });
+        fs.appendFileSync(state.logFile, `${new Date().toISOString()} ${text}\n`, { mode: 0o600 });
         return;
       }
     } catch {
@@ -302,11 +303,13 @@ function main(argv) {
     }
     const r = setup(raw, input, say);
     say(r.state === 'created' ? `完了: 専用の keychain を作った（${r.dir}）。p12 の写しは消した。元の p12 は手で消す` : '完了: 変更なし');
+    record('終了: 成功 exit=0');
     return 0;
   } catch (e) {
     const why = e instanceof SetupError ? e.message : '予期しない失敗';
     process.stderr.write(`release-keychain-setup: 拒否・失敗: ${why}\n`);
     record(`拒否・失敗: ${why}`);
+    record('終了: 失敗 exit=1');
     return 1;
   }
 }
