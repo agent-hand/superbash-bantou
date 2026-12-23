@@ -2,7 +2,26 @@
 
 契約 7 章で SB-D が書いてよい所は `ops/` なので、引継ぎはこの file に置く（`docs/` は SB-A の持ち物。`docs/handoff-macbuild-sign-release.md` へは書いていない）。
 
-## 2026-12-23 21:51 JST: archive の `.tar.gz` を照合で落とす修正、`snapshot.sh` の偽 root 試験。Q1 と SB-B/C・tag 待ちで中断（最新）
+## 2026-12-23 21:56 JST: 配備条件待ちで待機（最新）
+
+この回は文書の追記と push だけ。mac200 には触れていない。試験の再実行もしていない。
+
+### 受けた指示（ユーザーの入力。#22 のコメントとしては未確認）
+- toolset は GitHub 配布を維持すると決定。新しい指定記法と manifest の仕様はサムが別途整理中で、未着。
+- 現行の固定 commit 起動の再試験は不要。
+- SB-B/C の統合、正式候補、LAN 入口の確定までは実機を変更しない。PR・branch は保持する。
+
+### 状態
+- 作業・検証の内容は下の 21:51 以前の節のとおりで、追加の変更は無い。
+- 生 log は repo の外（作業ディレクトリの `.scratch/sb-d/evidence/`）に在り、push していない。repo に在るのは結果の要約（この引継ぎ）だけ。
+- 未実施は 21:51 の節の「この試験が示さない事」と同じ（mac200 での `snapshot.sh take`、`isolate-worker.sh` の `up`〜`down`、worker の起動・idle 終了・旧 job 保持・rollback、切替と rollback の script、本番切替、別 Mac からの実測）。
+
+### 再開の条件と手順
+1. #22 で次の 3 つを確認する: SB-B/C の統合、正式候補（tag `v0.10.0-rc.1` の commit 完全 ID・sha256・sha512）、LAN 入口（Q1）の確定。
+2. サムの新しい指定記法・manifest の仕様が出たら、`isolate-fetch.sh` の受ける形（今は 名前@固定版・https の npm pack 形の tgz・git の commit 完全 ID）と照合し、違えば直す。
+3. 以降は下の 21:46 の節の 1〜5。mac200 への書き込みを伴う試験は、サムの承認を #22 で得てから行う。
+
+## 2026-12-23 21:51 JST: archive の `.tar.gz` を照合で落とす修正、`snapshot.sh` の偽 root 試験。Q1 と SB-B/C・tag 待ちで中断（旧）
 
 正式配備・切替・別 Mac からの実測は未着手のまま。この回は mac200 に触れていない（手元の loopback 17499・一時 cache・偽 root だけ）。
 
