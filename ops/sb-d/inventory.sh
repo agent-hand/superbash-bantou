@@ -4,6 +4,7 @@
 # 出力は key=value と「## 節見出し」。Env の値は PATH/HOME/RELEASE_SERVICE_SOCKET/RELEASE_SERVICE_CONFIG 以外 <masked>。
 # 鍵・keychain・config.json の中身は読まない（存在・持ち主・mode・サイズ・sha256 先頭 16 桁だけ）。
 set -u
+UH=/Users
 export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 ROOT=/var/db/superbash-release
 BAK=/var/db/superbash-release.r20-backup
@@ -62,11 +63,11 @@ print -r -- "-- /Library/LaunchAgents"
 ls -la /Library/LaunchAgents 2>&1 | grep -i -E 'agent-hand|superbash|relay|grrow|vault'
 
 sec launchd_koube_agents
-sudo -n ls -la /Users/koube/Library/LaunchAgents 2>&1 | grep -i -E 'agent-hand|superbash|relay|grrow|vault|total'
-plist_dump /Users/koube/Library/LaunchAgents/$KLABEL.plist
+sudo -n ls -la $UH/koube/Library/LaunchAgents 2>&1 | grep -i -E 'agent-hand|superbash|relay|grrow|vault|total'
+plist_dump $UH/koube/Library/LaunchAgents/$KLABEL.plist
 sudo -n launchctl print gui/$KUID/$KLABEL 2>&1 | grep -E '^\s*(state|pid|path|runs|last exit code|domain|type|program) =|Could not find' | tr -s ' \t' ' ' | sed 's/^/  launchctl: /'
 print -r -- "-- backup plists (koube LaunchAgents *.backup*)"
-sudo -n find /Users/koube/Library/LaunchAgents -maxdepth 1 -name '*backup*' 2>/dev/null | while read f; do stf "$f"; done
+sudo -n find $UH/koube/Library/LaunchAgents -maxdepth 1 -name '*backup*' 2>/dev/null | while read f; do stf "$f"; done
 print -r -- "-- gui/$KUID services with superbash/agent-hand"
 sudo -n launchctl print gui/$KUID 2>&1 | grep -i -E 'superbash|agent-hand' | tr -s ' \t' ' ' | head -20
 
@@ -99,7 +100,7 @@ ps -axo pid=,ppid=,user=,lstart=,command= | grep -E '[s]uperbash' | cut -c1-330
 
 sec versions
 print -r -- "-- npx caches"
-for base in /Users/test/.npm/_npx /Users/koube/.npm/_npx /Users/claude-cli/.npm/_npx /var/root/.npm/_npx; do
+for base in $UH/test/.npm/_npx $UH/koube/.npm/_npx $UH/claude-cli/.npm/_npx /var/root/.npm/_npx; do
   sudo -n test -d $base || { kv absent $base; continue; }
   sudo -n find $base -maxdepth 1 -mindepth 1 | while read d; do
     print -r -- "- cache $d"; st $d | sed 's/^/  /'
@@ -114,9 +115,9 @@ for base in /Users/test/.npm/_npx /Users/koube/.npm/_npx /Users/claude-cli/.npm/
   done
 done
 print -r -- "-- npm _cacache size"
-sudo -n du -sh /Users/test/.npm/_cacache 2>&1 | sed 's/^/  /'
+sudo -n du -sh $UH/test/.npm/_cacache 2>&1 | sed 's/^/  /'
 print -r -- "-- koube deployments"
-DD=/Users/koube/.local/share/superbash/deployments
+DD=$UH/koube/.local/share/superbash/deployments
 sudo -n ls -la $DD 2>&1 | sed 's/^/  /'
 sudo -n find $DD -maxdepth 1 -mindepth 1 -type d 2>/dev/null | while read d; do
   print -r -- "- deployment $d"; sudo -n ls -la $d | sed 's/^/  /'

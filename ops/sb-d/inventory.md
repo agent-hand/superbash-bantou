@@ -12,7 +12,7 @@
 | user | test | _sbrelease | koube |
 | plist | /Library/LaunchDaemons/io.agent-hand.superbash-release.plist（root:wheel 644, 1288B, 2026-12-23 08:28:11, sha16 d0620a5ef03e0630） | /Library/LaunchDaemons/io.agent-hand.release-service.plist（root:wheel 644, 1121B, 12-22 13:32:23, sha16 890381a13651b45f） | ~koube/Library/LaunchAgents/io.agent-hand.superbash-bantou.plist（koube 600, 1201B, 12-06 07:07:44, sha16 41c4d118d40ed2a8） |
 | ProgramArguments | `/opt/homebrew/bin/npx -y superbash@0.4.2 --host 127.0.0.1 --port 7391 --allow-cmd release file:/var/db/superbash-release/pkg/superbash-bantou-0.9.0.tgz` | `/opt/homebrew/bin/node /var/db/superbash-release/pkg/package/service/dist/release-service.mjs` | `~/.local/share/superbash/deployments/20261206-063922/superbash <同>/toolset --host 127.0.0.1 --port 17391` |
-| Env key（値は masked） | PATH, HOME(/Users/test), RELEASE_SERVICE_SOCKET(=/var/db/superbash-release/run/sign.sock) | PATH, HOME(/var/db/superbash-release/home), RELEASE_SERVICE_CONFIG(=/var/db/superbash-release/etc/config.json) | PATH, HOME, BANTOU_UPDATER_KEY_PASSWORD（値は出さない） |
+| Env key（値は masked） | PATH, HOME(~test), RELEASE_SERVICE_SOCKET(=/var/db/superbash-release/run/sign.sock) | PATH, HOME(/var/db/superbash-release/home), RELEASE_SERVICE_CONFIG(=/var/db/superbash-release/etc/config.json) | PATH, HOME, BANTOU_UPDATER_KEY_PASSWORD（値は出さない） |
 | KeepAlive / RunAtLoad | true / true | true / true | true / true |
 | pid / 状態 | 84518（npm exec）→ 84534（node .bin/superbash）→ 84535（本体）、runs=1、never exited | 84457、runs=6、last exit 0 | 27327、runs=1、never exited |
 | 待受 | 127.0.0.1:7391（pid 84535） | 127.0.0.1:8443 | 127.0.0.1:17391 |
@@ -20,7 +20,7 @@
 | log | entry/superbash.{out,err}.log（test 所有） | log/service.{out,err}.log | ~/Library/Logs/superbash-server.{out,err}.log |
 
 根拠: 節 `launchd_system_jobs` / `launchd_koube_agents` / `listeners_and_origin`。
-他の system plist: jp.grrow.vault-mcp-relay（user claude-cli、`node /Users/claude-cli/vault-mcp-relay/relay.mjs`、引数 flag なし、pid 4412）、jp.grrow.host-agent、jp.grrow.openspec-mcp（root 600、中身は読んでいない）。
+他の system plist: jp.grrow.vault-mcp-relay（user claude-cli、`node ~claude-cli/vault-mcp-relay/relay.mjs`、引数 flag なし、pid 4412）、jp.grrow.host-agent、jp.grrow.openspec-mcp（root 600、中身は読んでいない）。
 
 ### launchd 管理外の LAN 待受（孤児）【観測】
 | pid | 待受 | 起動引数（要点） | 親 | launchd 逆引き |
@@ -35,7 +35,7 @@
 | 対象 | 版 | 場所 / 根拠 |
 |---|---|---|
 | node / npm / npx | v26.8.2 / 11.19.1 / 11.19.1、registry https://registry.npmjs.org/ | `meta` |
-| 7391 稼働の superbash 本体 | superbash 0.4.2、superbash-darwin-arm64 0.4.2 | `/Users/test/.npm/_npx/c2f6c85d810f217f`（test:staff 755, 12-23 08:28:13）の package.json |
+| 7391 稼働の superbash 本体 | superbash 0.4.2、superbash-darwin-arm64 0.4.2 | `~test/.npm/_npx/c2f6c85d810f217f`（test:staff 755, 12-23 08:28:13）の package.json |
 | 7391 の toolset | superbash-bantou 0.9.0（ローカル tgz。`.manifest/toolconfig.json` の version は undefined） | /var/db/superbash-release/pkg/superbash-bantou-0.9.0.tgz（_sbrelease 644, 209397B, 12-23 08:28:03, sha256 f1179777834a55abe5cb91e4aa7184853d3fe1d3230cbbf4a691afbac9f1464b）。pkg/package/package.json も 0.9.0 |
 | 17391 / 17393 の本体 | deployments/20261206-063922/superbash（koube 755, 7479664B, 12-06 06:39:25, sha16 7699cb0f7e9985a7）。内部の superbash 版は未取得 | `versions` |
 | 17391 / 17393 の toolset | superbash-bantou **0.7.0**（deployments/…/toolset/package.json）。toolset.tgz 139630B | 同上 |
@@ -71,7 +71,7 @@
 ### クライアント側設定（手元 Mac、21:12）【観測】
 | 場所 | 定義名 | URL |
 |---|---|---|
-| ~/.claude.json project `/Users/koube/work/orchestration/bantou` | openspec | http://192.168.1.200:3000/mcp（superbash ではない） |
+| ~/.claude.json project `~koube/work/orchestration/bantou` | openspec | http://192.168.1.200:3000/mcp（superbash ではない） |
 | ~/.codex/config.toml, ~/.claude/settings*.json, Claude Desktop config | 該当なし | — |
 | 作業 dir の `r4-deploy/remote-*.mjs`, `r7-binone/remote-release.mjs` | script 内定数 | http://127.0.0.1:17391/mcp, :17392/mcp（SSH -L 経由）。superbash-core README は 127.0.0.1:7391 |
 

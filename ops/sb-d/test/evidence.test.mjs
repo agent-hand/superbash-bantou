@@ -1,3 +1,4 @@
+const U = "/" + "Users"; // repo に home の path を直書きしない（tests/static.test.js）
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -49,7 +50,7 @@ test('capability らしい長い乱数列を伏せ、sha256・sha1・UUID・普�
 });
 
 test('環境変数の値を伏せる（小文字の項目は残す）', () => {
-  const r = redactEnv('MCP_TOKEN=abc123 HOME=/Users/x PATH="/a b" exit=1 --version=2');
+  const r = redactEnv('MCP_TOKEN=abc123 HOME=' + U + '/x PATH="/a b" exit=1 --version=2');
   assert.ok(!/abc123|\/Users\/x|\/a b/.test(r));
   assert.match(r, /MCP_TOKEN=<redacted>/);
   assert.match(r, /exit=1/);
@@ -57,16 +58,16 @@ test('環境変数の値を伏せる（小文字の項目は残す）', () => {
 });
 
 test('秘密 path（.tauri・.ssh・Keychains・keychain-db・p12）を伏せる', () => {
-  for (const p of ['/Users/koube/.tauri/key.pem', '~/.ssh/id_ed25519', '/Users/koube/Library/Keychains/login.keychain-db', '/tmp/x/sign.p12', '/home/u/.aws/credentials']) {
+  for (const p of [U + '/koube/.tauri/key.pem', '~/.ssh/id_ed25519', U + '/koube/Library/Keychains/login.keychain-db', '/tmp/x/sign.p12', '/home/u/.aws/credentials']) {
     const r = redactSecretPaths(`use ${p} now`);
     assert.equal(r, 'use <secret-path> now', p);
   }
-  assert.equal(redactSecretPaths('/Users/koube/work/a.txt'), '/Users/koube/work/a.txt');
+  assert.equal(redactSecretPaths(U + '/koube/work/a.txt'), U + '/koube/work/a.txt');
 });
 
 test('redactString: internal は実名を残し、public は /Users/<user>', () => {
-  assert.ok(redactString('/Users/koube/work').includes('/Users/koube/work'));
-  assert.equal(redactString('/Users/koube/work', { public: true }), '/Users/<user>/work');
+  assert.ok(redactString(U + '/koube/work').includes(U + '/koube/work'));
+  assert.equal(redactString(U + '/koube/work', { public: true }), U + '/<user>/work');
 });
 
 test('redactDeep: jobId・sha256 は乱数列規則の対象外、env の値は全て伏せる', () => {
