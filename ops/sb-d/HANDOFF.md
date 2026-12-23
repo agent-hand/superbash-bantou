@@ -2,7 +2,34 @@
 
 契約 7 章で SB-D が書いてよい所は `ops/` なので、引継ぎはこの file に置く（`docs/` は SB-A の持ち物。`docs/handoff-macbuild-sign-release.md` へは書いていない）。
 
-## 2026-12-23 21:56 JST: 配備条件待ちで待機（最新）
+## 2026-12-23 22:06 JST: SB-A（#21）へ移管して SB-D は終了（最新）
+
+#22 冒頭の「12/23 22:03 担当移管」に従う。以降の統合・隔離受入・実機配備・別 Mac の実署名・後始末は SB-A が担当する。SB-D は再開・待機しない。
+
+- PR: https://github.com/agent-hand/superbash-bantou/pull/28（`feat/sb-d-deploy` → `feat/r10-on-demand`。マージは SB-A）。差分は `ops/sb-d/` 配下だけ。
+- 移管時点の確認: 未 commit・未追跡・stash は 0 件、統合 branch（`a5895ad`）に対して behind 0。tag 0、Release 0、SB-B/C の branch なし。
+- 非公開の原本: 生 log 15 件は repo の外、SB-D の作業ディレクトリの `.scratch/sb-d/evidence/` に残してある（削除・移動・公開をしていない）。移管時に `evidence/RAW-MANIFEST.tsv` の sha256 と全件一致を再確認した。絶対 path と host は公開の場に書かず、非公開の経路で SB-A へ伝える。
+- 本番（mac200）: SB-D は読み取りだけを行った。launchd・process・設定・npx cache・鍵・台帳・待受範囲・既存クライアントは変更していない。
+
+### 再開手順（SB-A 向け）
+
+1. #22 で Q1（LAN 入口）と、toolset の新しい指定記法・`.superbash.json` の仕様の確定を確認する。確定前に本番を変更しない。
+2. 正式候補（tag・commit 完全 ID・sha256・sha512）が出たら `isolate-fetch.sh` で fresh cache の取得・照合・隔離起動を行う。これまでの実測は tag でない commit（`a00aead`・`55d9b58`）なので、配備対象の取得としては数えない。
+3. サムの承認後に mac200 で `snapshot.sh take`、続けて `isolate-worker.sh` の `up`〜`down`（worker の起動・idle 終了・旧 job 保持）。
+4. 切替と rollback の script は未作成。`inventory.md` の rollback 資材の節と `snapshot.sh` を基に作る。
+5. 別 Mac の実測は `README.md` の流れ（`fixture/make-fixture.sh` → `ops/r10/remote-sign.mjs` → `verify-artifact.sh` → `evidence.mjs append / check`）。合否は `checklist.json` の 37 step。
+
+### 未検証・未実施（完了として扱わない）
+
+- 終了条件 1〜4 はどれも未達（1 は読み取りの棚卸しまで。`inventory.md` の 4・6・7 章は値が生 log に在ることの確認までで、行ごとの対応は未照合）。
+- mac200 での `snapshot.sh take`・`isolate-worker.sh`（どちらも手元の偽 root での試験だけ）。
+- worker の起動・idle 終了・旧 job 保持・rollback の実測。
+- 本番切替、別 Mac からの未登録 CLI・JAI TUI の署名・取得・再要求の実測。
+- `verify-artifact.sh` の実署名物での動作（Authority・leaf 証明書の取り出し）と、他 Mac での動作。
+- SB-B/C の成果と契約の照合（成果が未着）。
+- 新しい指定記法（`owner@repo[@version]`）は道具に入れていない。
+
+## 2026-12-23 21:56 JST: 配備条件待ちで待機（旧。移管は上の節）
 
 この回は文書の追記と push だけ。mac200 には触れていない。試験の再実行もしていない。
 
