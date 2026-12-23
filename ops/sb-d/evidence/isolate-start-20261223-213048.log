@@ -1,0 +1,22 @@
+date=2026-12-23 21:30:48 JST host=<local> node=v26.13.0 npm=11.20.0
+registry=https://registry.npmjs.org/ cache=fresh（1 files）
+## entry superbash@0.4.2
+  registry: name=superbash version=0.4.2 shasum=9aef1739ed2948cd858f6bc41504f634a09bebcf
+  registry: tarball=https://registry.npmjs.org/superbash/-/superbash-0.4.2.tgz integrity=sha512-6txlKs1bHaottkKJ3yVrYjPAy6RTOGQ9bzeSN4U6UkRMWNdwwM+aNeJVSV/nuqSNWNSRpR1wWP7nbCVP9PhShA==
+  fetched: bytes=1676 sha256=2b833c96a2517a5afab4d966aa5e0388c4d4ff71a73f2946b3c9ca8317c539e0 integrity=sha512-6txlKs1bHaottkKJ3yVrYjPAy6RTOGQ9bzeSN4U6UkRMWNdwwM+aNeJVSV/nuqSNWNSRpR1wWP7nbCVP9PhShA==
+  fetched_vs_registry=pass
+  fetched_vs_expected_integrity=pass
+  fetched_vs_expected_sha256=skip（期待値なし）
+## toolset <git>（commit=a00aead75ec1aa09b29296cb654c1b05df8c9169）
+  packed: name=superbash-bantou version=0.9.0 bytes=207189 sha256=b621dc1d833ab472b9596e62a21ac3df756bf0d348dfa4c34de51d1e359c096f top=package 
+  packed_vs_expected_integrity=skip（期待値なし）
+  packed_vs_expected_sha256=skip（期待値なし）
+## start（隔離 127.0.0.1:17499）
+  argv=npx -y superbash@0.4.2 --host 127.0.0.1 --port 17499 --allow-cmd release git+https://github.com/agent-hand/superbash-bantou.git#a00aead75ec1aa09b29296cb654c1b05df8c9169
+  listen=ok pid=43503 pgid=43420 addr=127.0.0.1:17499
+  own_process_group=pass
+  binary_from_fresh_cache=pass
+  mcp: server={"name":"superbash","version":"0.4.2"} tools=superbash-command has_release=true has_prepare_download=true
+  stopped=pass（待受なし）
+result=OK
+kept=<tmp>/sbd-iso.VU3ucz

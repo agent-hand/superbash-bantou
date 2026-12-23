@@ -1,0 +1,49 @@
+## make-fixture (arm64, nonce n1)
+fixture: 注: arm64 の linker が ad-hoc 署名を付けている（そのまま。Authority は無い。署名は付け直していない）
+rc=0
+{"name":"sbd-hello","version":"0.1.0","nonce":"n1","arch":"arm64","bytes":1199,"sha256":"f59cb067159bc96e721bbadbf61e07e6aa3b35800e0fa77b5f8a8aa7447ef995","zip":"/Users/<user>/work/mcp-tools/superbash/.scratch/sb-d/tmp/fx/sbd-hello-0.1.0-arm64-n1.zip","linker_adhoc":true}
+## make-fixture 再現 (同じ引数)
+fixture: 注: arm64 の linker が ad-hoc 署名を付けている（そのまま。Authority は無い。署名は付け直していない）
+rc=0
+再現: same
+## nonce 時刻由来 (別 sha)
+fixture: 注: arm64 の linker が ad-hoc 署名を付けている（そのまま。Authority は無い。署名は付け直していない）
+rc=0
+時刻nonce: different
+## verify A: 未署名 fixture, sha 一致, Authority/runtime 期待あり, --run
+verify_rc=1
+{"tool":"verify-artifact","input":"sbd-hello-0.1.0-arm64-n1.zip","input_type":"zip","sha256":"f59cb067159bc96e721bbadbf61e07e6aa3b35800e0fa77b5f8a8aa7447ef995","bytes":1199,"overall":"fail","checks":{"sha256":{"status":"pass","detail":"一致 f59cb067159bc96e721bbadbf61e07e6aa3b35800e0fa77b5f8a8aa7447ef995"},"codesign_verify":{"status":"pass","detail":"strict 合格"},"authority":{"status":"fail","detail":"Authority 無し（未署名か ad-hoc）"},"runtime":{"status":"fail","detail":"runtime 無し flags=0x20002(adhoc,linker-signed)"},"leaf_sha256":{"status":"skip","detail":"期待値の指定なし"},"archs":{"status":"pass","detail":"arm64"},"run":{"status":"pass","detail":"rc=0 先頭行=sbd-hello 0.1.0 n1"}},"facts":{"input_sha256":"f59cb067159bc96e721bbadbf61e07e6aa3b35800e0fa77b5f8a8aa7447ef995","target_count":"1","flags":"0x20002(adhoc,linker-signed)","team_identifier":"not set","identifier":"sbd-hello","signature":"adhoc","archs":"arm64","run_exit_code":"0","run_first_line":"sbd-hello 0.1.0 n1"}}
+## verify B: sha 不一致
+verify_rc=1
+{"status":"fail","detail":"不一致 実測=f59cb067159bc96e721bbadbf61e07e6aa3b35800e0fa77b5f8a8aa7447ef995"}
+## verify C: 期待値なしで --run のみ
+verify_rc=0
+pass {"status":"pass","detail":"rc=0 先頭行=sbd-hello 0.1.0 n1"}
+## verify D: 無い入力
+入力が無い: /nonexistent.zip
+verify_rc=2
+## universal
+fixture: 注: arm64 の linker が ad-hoc 署名を付けている（そのまま。Authority は無い。署名は付け直していない）
+{"name":"sbd-hello","version":"0.1.0","nonce":"u1","arch":"x86_64,arm64","bytes":1605,"sha256":"1f5d292ea1251f6cc89683412fa3d3cdbc47ae08d0e16eaaf11ee07a6072a72a","zip":"/Users/<user>/work/mcp-tools/superbash/.scratch/sb-d/tmp/fx/uni/sbd-hello-0.1.0-universal-u1.zip","linker_adhoc":true}
+rc=0
+verify_rc=1
+fail {"status":"pass","detail":"x86_64 arm64"} {"status":"pass","detail":"rc=0 先頭行=sbd-hello 0.1.0 u1"}
+
+## node --test (17 件)
+✔ check: 欠け・不合格・未実施を列挙し、任意の欠けは問題にしない (0.171375ms)
+✔ check: すべて合格なら問題なし。再実施の履歴と未知の step を出す (0.076ms)
+✔ checklist.json: 読めて、終了条件 1〜4 を覆い、step ID が一意、未実施を合格にできない形 (0.322709ms)
+✔ CLI: append は検査して伏せて書き、render / check の終了コードが合う (227.918209ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 279.245167
+
+## 注記: universal fixture の codesign_verify=fail について
+arm64 slice だけ linker の ad-hoc 署名が付き、x86_64 slice は未署名のため codesign --verify が "code object is not signed at all" を返した（未署名入力として想定どおり。道具の欠陥ではない）。archs=x86_64 arm64 と --run は pass。
+注: arm64 単体の未署名 fixture は linker の ad-hoc 署名のため codesign_verify が pass になる。署名の有無は authority / runtime / leaf_sha256 の期待値指定で判定する（verify A で authority と runtime が fail になった）。
+未検証: 実署名物での verify（Authority・leaf 証明書の取り出し）、他 Mac での動作。

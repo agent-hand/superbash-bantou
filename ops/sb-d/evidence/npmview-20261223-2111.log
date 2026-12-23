@@ -1,0 +1,87 @@
+2026年 12月23日 水曜日 21時12分00秒 JST
+=== npm view superbash versions dist-tags dist.integrity dist.shasum --json
+{
+  "versions": [
+    "0.0.0-stage",
+    "0.1.0",
+    "0.1.1",
+    "0.1.2",
+    "0.2.0",
+    "0.3.0",
+    "0.4.1",
+    "0.4.2"
+  ],
+  "dist-tags": {
+    "latest": "0.4.2"
+  },
+  "dist.integrity": "sha512-6txlKs1bHaottkKJ3yVrYjPAy6RTOGQ9bzeSN4U6UkRMWNdwwM+aNeJVSV/nuqSNWNSRpR1wWP7nbCVP9PhShA==",
+  "dist.shasum": "9aef1739ed2948cd858f6bc41504f634a09bebcf"
+}
+=== npm view superbash@0.4.2 dist --json
+{
+  "shasum": "9aef1739ed2948cd858f6bc41504f634a09bebcf",
+  "tarball": "https://registry.npmjs.org/superbash/-/superbash-0.4.2.tgz",
+  "fileCount": 3,
+  "integrity": "sha512-6txlKs1bHaottkKJ3yVrYjPAy6RTOGQ9bzeSN4U6UkRMWNdwwM+aNeJVSV/nuqSNWNSRpR1wWP7nbCVP9PhShA==",
+  "signatures": [
+    {
+      "sig": "MEYCIQCUmZaxfsRwiuF1ZyJQZblMVIRraPTUECR609jsd7//4wIhANBWPq6EhjjS7xonwXpCsSmdVET7K8Hhk9mYiBFebLOT",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+    },
+    {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEYCIQCTUVxRVqK/pfMhVh+Zh6EXDEHZTAhozxl98oC9uJMpwgIhAPgdJg/vHLs0TihkY9qm4+XCWytTHZyX1vUG51KJM7Qe"
+    }
+  ],
+  "unpackedSize": 2619
+}
+=== npm view superbash-bantou versions dist-tags --json
+npm error code E404
+npm error 404 Not Found - GET https://registry.npmjs.org/superbash-bantou - Not found
+npm error 404
+npm error 404  The requested resource 'superbash-bantou@*' could not be found or you do not have permission to access it.
+npm error 404
+npm error 404 Note that you can also install from a
+npm error 404 tarball, folder, http url, or git url.
+{
+  "error": {
+    "code": "E404",
+    "summary": "Not Found - GET https://registry.npmjs.org/superbash-bantou - Not found",
+    "detail": "The requested resource 'superbash-bantou@*' could not be found or you do not have permission to access it.\n\nNote that you can also install from a\ntarball, folder, http url, or git url."
+  }
+}
+npm error A complete log of this run can be found in: /Users/<user>/.npm/_logs/2026-12-23T12_12_00_982Z-debug-0.log
+=== npm view superbash-darwin-arm64@0.4.2 dist --json
+{
+  "shasum": "7607a63e33ee5875a1ed5199b185229a62851e40",
+  "tarball": "https://registry.npmjs.org/superbash-darwin-arm64/-/superbash-darwin-arm64-0.4.2.tgz",
+  "fileCount": 4,
+  "integrity": "sha512-3vClifAZzqo57gIZcRxe+BEvEU6VgDpWIVvOf2LemenEJfGzHW5IepG7dzOkdUB05qjfDUBWqPAUeHi++8pM6A==",
+  "signatures": [
+    {
+      "sig": "MEUCIQCXAEiDahzClp52K2d+mouFsQ+JePGBdfjzp4fOEKwYxgIgOcZm4IcP1r1yz4y0Vltss0KYZHR7KlFLObG/QvdaGts=",
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+    },
+    {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIEab/Ctirt2l2b3v8Azxf7K1ArekJVPfRkng+l4klUbNAiEAv+8UK4FygAQyknDihbwVKF7CcXWvDJpycPb5S0nBQmM="
+    }
+  ],
+  "unpackedSize": 7505093
+}
+=== npm view superbash-darwin-arm64 versions dist-tags --json
+{
+  "versions": [
+    "0.0.0-stage",
+    "0.1.0",
+    "0.1.1",
+    "0.1.2",
+    "0.2.0",
+    "0.3.0",
+    "0.4.1",
+    "0.4.2"
+  ],
+  "dist-tags": {
+    "latest": "0.4.2"
+  }
+}
