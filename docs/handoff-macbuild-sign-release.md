@@ -468,3 +468,15 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 2. 「そのまま」の時: 統合 branch の先端で `node --test` と pack 2 回の一致を取り直し、tag `v0.10.0-rc.1` を打ち、Release に tgz を置き、固定 ref（commit SHA）・sha256・sha512 を `docs/on-demand-signing.md` と #21 に書く。その後 #22 で SB-D に実機受入を依頼する。
 3. 「履歴から消す」の時: 書き換えの範囲と手順を #21 で確認してから行う。他担当の branch は SB-A からは操作しない。
 4. macOS の CI が queued のままなら、runner の状態を #21 でサムに確認する。
+
+### 追記（2026-12-23 23:25 JST、SB-A）: `ops/sb-d/` の address の行の確認
+
+上の「未検証・未実施」の 4 項目めを、`11dc4d3` で行ごとに確かめた結果で置き換える。pattern は `192.168.x.x`・`10.x.x.x`・`/Users/<name>`。
+
+- `ops/sb-d/HANDOFF.md`: 1 行（219 行目、`192.168.1.200`）。同じ address は基点 `b5704cb` に 4 か所ある。
+- `ops/sb-d/test/evidence.test.mjs`: 2 行（`192.168.1.5`、`10.0.0.2`）。基点には無い address で、test の入力文字列の中にある。
+- `ops/sb-d/evidence/`: 一致なし。以前に書いた「evidence に 3 行」はこの pattern では再現しなかった。
+- home の path: 一致なし。
+- この pattern 以外（host 名など）は確認していない。
+
+`11dc4d3` での確認: `node --test` は tests 243・pass 242・fail 0・skipped 1。pack 2 回は一致し、sha256 は `9a6a8f9` の時と同じ `8b530fe4…`。候補値は #21 のコメント 7995933221 に記録した。tag と Release は未作成。
