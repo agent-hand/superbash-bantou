@@ -44,6 +44,40 @@ export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+/**
+ * 同じ台帳で動く worker を 1 つにする lock。別の SQLite file を排他で開いたままにする（process が落ちれば OS が外す）。
+ * 取れない時は code: 'worker-running' の誤り。
+ */
+export function acquireWorkerLock(file) {
+  const db = new DatabaseSync(file);
+  try {
+    fs.chmodSync(file, 0o600);
+    db.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;');
+  } catch (e) {
+    try {
+      db.close();
+    } catch {
+      // 元の誤りを返す
+    }
+    if (e && (e.errcode === 5 || /locked|busy/i.test(String(e.message)))) throw Object.assign(new Error('ほかの worker が同じ台帳で動いている'), { code: 'worker-running' });
+    throw e;
+  }
+  return {
+    release() {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // 既に外れている
+      }
+      try {
+        db.close();
+      } catch {
+        // 既に閉じている
+      }
+    },
+  };
+}
+
 export function openStore(file, { now = () => new Date() } = {}) {
   const db = new DatabaseSync(file);
   fs.chmodSync(file, 0o600);
@@ -59,8 +93,37 @@ export function openStore(file, { now = () => new Date() } = {}) {
   };
   const marks = RUNNING.map(() => '?').join(', ');
 
+  // この起動で送り始めた取得（used にした物）。送り終わり・途中切れの監査が付くまでは送信中として数える。
+  const serving = new Set();
+  const auditMark = Number(db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM audit').get().n);
+
   return {
     close: () => db.close(),
+
+    /** 待ち・実行中のジョブの数（読むだけ）。 */
+    jobsPending: () => Number(db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued' OR state IN (${marks})`).get(...RUNNING).n),
+
+    /**
+     * 止めてよいかの材料（at は判定の時刻）。
+     * jobs: 待ち・実行中のジョブ。receiving: 受信中の受付。serving: 送信中の取得。
+     * leases: 未消費で期限内の受け渡し（受付・取得）。leaseUntil: その中で最も遅い期限。期限を過ぎた物は数えない（掃除を待たない）。
+     */
+    activity(at) {
+      for (const id of serving) {
+        if (db.prepare("SELECT 1 FROM audit WHERE id > ? AND subject = ? AND op IN ('download-served', 'download-aborted') LIMIT 1").get(auditMark, id)) serving.delete(id);
+      }
+      const n = (sql, ...args) => Number(db.prepare(sql).get(...args).n);
+      const up = db.prepare("SELECT COUNT(*) AS n, MAX(expires_at) AS until FROM uploads WHERE state = 'pending' AND expires_at > ?").get(at);
+      const dl = db.prepare("SELECT COUNT(*) AS n, MAX(expires_at) AS until FROM downloads WHERE state = 'pending' AND expires_at > ?").get(at);
+      const untils = [up.until, dl.until].filter((v) => typeof v === 'string').sort();
+      return {
+        jobs: n(`SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued' OR state IN (${marks})`, ...RUNNING),
+        receiving: n("SELECT COUNT(*) AS n FROM uploads WHERE state = 'receiving'"),
+        serving: serving.size,
+        leases: Number(up.n) + Number(dl.n),
+        leaseUntil: untils.length ? untils[untils.length - 1] : null,
+      };
+    },
 
     audit(principal, op, subject, detail) {
       db.prepare('INSERT INTO audit (at, principal, op, subject, detail) VALUES (?, ?, ?, ?, ?)').run(iso(), principal ?? null, op, subject ?? null, detail == null ? null : JSON.stringify(detail));
@@ -99,7 +162,11 @@ export function openStore(file, { now = () => new Date() } = {}) {
     downloadByTokenHash: (h) => plain(db.prepare('SELECT * FROM downloads WHERE token_hash = ?').get(h)),
     /** 1 回だけの読み出し: pending の物だけを used にする。取れたら true。 */
     /** at は判定の時刻。期限を過ぎた物は取れない。 */
-    claimDownload: (id, at) => db.prepare("UPDATE downloads SET state = 'used', used_at = ? WHERE id = ? AND state = 'pending' AND expires_at > ?").run(iso(), id, at).changes === 1,
+    claimDownload(id, at) {
+      const ok = db.prepare("UPDATE downloads SET state = 'used', used_at = ? WHERE id = ? AND state = 'pending' AND expires_at > ?").run(iso(), id, at).changes === 1;
+      if (ok) serving.add(id);
+      return ok;
+    },
     /** pending の物だけを expired にする（使用済み・無効の物は書き換えない）。変えたら true。 */
     expireDownload: (id) => db.prepare("UPDATE downloads SET state = 'expired' WHERE id = ? AND state = 'pending'").run(id).changes === 1,
     setDownloadState(id, state) {
