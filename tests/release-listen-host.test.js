@@ -14,7 +14,7 @@ const make = (upload) => normalizeConfig({
 });
 
 test('listen.host: 全 interface を指す値・空文字・数字だけの省略形は ConfigError', () => {
-  for (const host of ['0.0.0.0', '::', '::0', '0:0:0:0:0:0:0:0', '::ffff:0.0.0.0', '', ' 127.0.0.1', '0', '0.0', '127.1', '0x0', '0X7f.1', '０.０.０.０', '[::]', '*', '0.0.0.0/0', 'a b', 'a/b']) {
+  for (const host of ['0.0.0.0', '::', '::0', '0:0:0:0:0:0:0:0', '::ffff:0.0.0.0', '', ' 127.0.0.1', '0', '0.0', '127.1', '0x0', '0X7f.1', '０.０.０.０', '[::]', '*', '0.0.0.0/0', 'a b', 'a/b', '::%', '::1%', '::%%', '%::', '0.0.0.0%', '127.0.0.1%lo0', 'a:b', 'host%en0', '::%lo0', '::ffff:0.0.0.0%en0']) {
     assert.throws(() => make({ listen: { host, port: 0 } }), (e) => e instanceof ConfigError && /listen[.]host/.test(e.message), JSON.stringify(host));
   }
 });

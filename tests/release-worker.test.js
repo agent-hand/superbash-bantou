@@ -179,6 +179,31 @@ test('受け渡しの期限が切れた後も、転送の途中（inflight）だ
   });
 });
 
+test('判定の間に始まって終わる HTTP も猶予を測り直す（短い要求が続く間は終わらない）', { skip: SKIP }, async () => {
+  await withHolder({ graceMs: 300 }, async ({ cfg, h }) => {
+    // 台帳に何も作らない要求で起動だけさせる（job・lease は無い）。
+    await fx.ask(cfg.socketPaths.a, 'status', { job_id: 'job_00000000000000000000000000' });
+    assert.equal(h.runs(), 1);
+    const t0 = Date.now();
+    let n = 0;
+    // 猶予（300ms + 判定の間隔 75ms）より短い間隔で、すぐ終わる HTTP（無い path）だけを送り続ける。
+    while (Date.now() - t0 < 1800) {
+      try {
+        await fx.get(cfg.port, 'https://upload.example.invalid/nope');
+      } catch {
+        // 応答の形は問わない
+      }
+      n++;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(n >= 5, 'HTTP を ' + n + ' 回しか送れていない');
+    assert.equal(h.exits().length, 0, '短い HTTP が続いている間に終わった（' + n + ' 回）');
+    assert.equal(h.runs(), 1);
+    const e = await h.waitExit(1, 15000);
+    assert.equal(e.code, 0);
+  });
+});
+
 test('ジョブの処理中は終わらず、完了後に終わる。結果は次の起動で読める', { skip: SKIP || (process.platform !== 'darwin' ? '署名は macOS だけ' : false) }, async () => {
   await withHolder({ graceMs: 300 }, async ({ dir, cfg, h }) => {
     const sock = cfg.socketPaths.a;

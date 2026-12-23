@@ -49,7 +49,7 @@ function sha256Fd(file, fd) {
 // 無通信のまま開いている接続を切るまでの時間。止まった送受信が worker を生かし続けないようにする。
 const SOCKET_IDLE_MS = 120_000;
 
-export async function startReceiver({ config, store, now = () => new Date(), socketIdleMs = SOCKET_IDLE_MS }) {
+export async function startReceiver({ config, store, now = () => new Date(), socketIdleMs = SOCKET_IDLE_MS, onActivity = () => {} }) {
   const incoming = path.join(config.dataDir, 'incoming');
   const kept = path.join(config.dataDir, 'uploads');
   fs.rmSync(incoming, { recursive: true, force: true });
@@ -211,9 +211,13 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
   let closed = false;
   const listener = (req, res) => {
     inflight++;
+    onActivity(); // 要求の開始と終了を外へ知らせる（idle の猶予を測り直すため）
     let waiting = 2;
     const release = () => {
-      if (--waiting === 0) inflight--;
+      if (--waiting === 0) {
+        inflight--;
+        onActivity();
+      }
     };
     res.once('close', release);
     handler(req, res).catch(() => {

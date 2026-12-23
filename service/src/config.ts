@@ -170,6 +170,8 @@ function listenHost(v) {
   // 全角の数字などは resolver が ASCII に直して 0.0.0.0 と読む事があるので、書ける字を限る。
   if (!/^[A-Za-z0-9._:%-]+$/.test(v)) bad(why);
   const kind = net.isIP(v);
+  // : と % は IPv6 の address（と zone）にだけ書ける。'::%' のような IP でない値は resolver が :: と読む事がある。
+  if (kind !== 6 && /[:%]/.test(v)) bad(why);
   if (kind === 4 && v === '0.0.0.0') bad(why);
   if (kind === 6) {
     let h = '';

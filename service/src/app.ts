@@ -40,7 +40,7 @@ export async function start(config, { executors = {}, now = () => new Date(), ac
     store = openStore(path.join(config.dataDir, 'ledger.sqlite'), { now });
     runner = createRunner({ config, store, executors });
     const core = createCore({ config, store, now, wake: () => runner.wake() });
-    receiver = await startReceiver({ config, store, now });
+    receiver = await startReceiver({ config, store, now, onActivity: touch });
     sockets = await listenSockets(config.sockets, (principal, req) => core.handle(principal, req), { activation, onActivity: touch });
     runner.recover();
     runner.wake();
@@ -81,7 +81,7 @@ export async function start(config, { executors = {}, now = () => new Date(), ac
           sawBusy = false;
           return touch();
         }
-        // 判定と判定の間に始まって終わった HTTP の転送は見えないので、間隔 1 つ分を足して待つ。
+        // socket の接続と HTTP の要求は、開始と終了で測り直している。判定と判定の間に始まって終わった job・lease は見えないので、間隔 1 つ分を足して待つ。
         if (performance.now() - quietSince < idle.graceMs + everyMs) return;
         clearInterval(tick);
         tick = null;

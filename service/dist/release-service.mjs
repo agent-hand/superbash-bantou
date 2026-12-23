@@ -283,6 +283,7 @@ function listenHost(v) {
   if (v === "" || v !== v.trim()) bad(why);
   if (!/^[A-Za-z0-9._:%-]+$/.test(v)) bad(why);
   const kind = net.isIP(v);
+  if (kind !== 6 && /[:%]/.test(v)) bad(why);
   if (kind === 4 && v === "0.0.0.0") bad(why);
   if (kind === 6) {
     let h = "";
@@ -1964,7 +1965,8 @@ function sha256Fd(file, fd) {
   });
 }
 var SOCKET_IDLE_MS = 12e4;
-async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Date(), socketIdleMs = SOCKET_IDLE_MS }) {
+async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Date(), socketIdleMs = SOCKET_IDLE_MS, onActivity = () => {
+} }) {
   const incoming = path6.join(config.dataDir, "incoming");
   const kept = path6.join(config.dataDir, "uploads");
   fs11.rmSync(incoming, { recursive: true, force: true });
@@ -2111,9 +2113,13 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
   let closed = false;
   const listener = (req, res) => {
     inflight++;
+    onActivity();
     let waiting = 2;
     const release = () => {
-      if (--waiting === 0) inflight--;
+      if (--waiting === 0) {
+        inflight--;
+        onActivity();
+      }
     };
     res.once("close", release);
     handler(req, res).catch(() => {
@@ -2276,7 +2282,7 @@ async function start(config, { executors = {}, now = () => /* @__PURE__ */ new D
     store = openStore(path7.join(config.dataDir, "ledger.sqlite"), { now });
     runner = createRunner({ config, store, executors });
     const core = createCore({ config, store, now, wake: () => runner.wake() });
-    receiver = await startReceiver({ config, store, now });
+    receiver = await startReceiver({ config, store, now, onActivity: touch });
     sockets = await listenSockets(config.sockets, (principal, req) => core.handle(principal, req), { activation, onActivity: touch });
     runner.recover();
     runner.wake();
