@@ -91,7 +91,7 @@ test('終了と要求が競合しても取りこぼさない（終了の境目�
       if (r.reply?.error_code !== 'job-not-found') bad.push(`${label}: ${JSON.stringify(r)}`);
     };
     let total = 0;
-    // 猶予 300ms、判定の間隔 75ms。終了は静かになってから 300〜375ms 付近なので、その前後へ要求を当てる。
+    // 猶予 300ms、判定の間隔 75ms。終了は静かになってから 375〜450ms 付近（猶予に判定の間隔 1 つ分を足して待つ）なので、その前後へ要求を当てる。
     for (let i = 0; i < 8; i++) {
       check(`起点 ${i}`, await status(cfg.socketPaths.a));
       await sleep(250 + i * 25);
@@ -125,7 +125,9 @@ test('受け渡しの期限内は終わらず、転送の完了後に終わる�
     assert.equal(p0.reply?.ok, true, `${JSON.stringify(p0)}\n${h.stderr()}`);
     const e1 = await h.waitExit(1, 15000);
     assert.equal(e1.code, 0);
-    assert.ok(e1.at - t0 >= 1500, `期限の前に終わった（${e1.at - t0}ms）`);
+    const lease0 = Date.parse(p0.reply.expires_at);
+    assert.ok(Number.isFinite(lease0) && lease0 - t0 > 1000, `期限が読めない（${p0.reply.expires_at}）`);
+    assert.ok(e1.at - lease0 >= 300, `期限と猶予の前に終わった（期限から ${e1.at - lease0}ms）`);
 
     // (2) 再要求で起動し、猶予より長い転送の間は終わらない
     const body = crypto.randomBytes(4000);
@@ -156,6 +158,24 @@ test('受け渡しの期限内は終わらず、転送の完了後に終わる�
     const keep = (rows) => rows.map((a) => JSON.stringify(a));
     assert.deepEqual(keep(after.audit).slice(0, before.audit.length), keep(before.audit)); // 監査は足すだけ
     assert.equal(after.uploads.find((u) => u.id === p1.reply.upload_id).state, 'finalized');
+  });
+});
+
+test('受け渡しの期限が切れた後も、転送の途中（inflight）だけを理由に終わらない', { skip: SKIP }, async () => {
+  await withHolder({ graceMs: 300, config: { ttlSeconds: 2, idleGraceSeconds: 1 } }, async ({ cfg, h }) => {
+    const body = crypto.randomBytes(4000);
+    const p = await fx.ask(cfg.socketPaths.a, 'prepare-upload', { project: 'demo', version: '1.0.0', kind: 'cli-archive', bytes: body.length, sha256: sha(body) });
+    assert.equal(p.reply?.ok, true, `${JSON.stringify(p)}\n${h.stderr()}`);
+    const lease = Date.parse(p.reply.expires_at);
+    // 16 回に分けて約 4.8 秒。期限（2 秒以内）が切れた後は lease が無く、残る理由は進行中の転送だけになる。
+    const st = await fx.put(cfg.port, p.reply.upload.url, body, { chunkBytes: 250, delayMs: 300 });
+    const tEnd = Date.now();
+    assert.notEqual(st, 0, `転送の途中で接続が切れた\n${h.stderr()}`);
+    assert.ok(tEnd - lease >= 1500, `転送が期限を十分に越えていない（${tEnd - lease}ms、status ${st}）`);
+    assert.equal(h.runs(), 1);
+    assert.equal(h.exits().length, 0, `期限切れの後、転送の途中で終わった（status ${st}）`);
+    const e = await h.waitExit(1, 15000);
+    assert.equal(e.code, 0);
   });
 });
 

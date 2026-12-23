@@ -165,8 +165,10 @@ function normalizeActivation(a) {
  */
 function listenHost(v) {
   if (typeof v !== 'string') return '127.0.0.1';
-  const why = 'upload.listen.host は住所 1 つ（全 interface・空文字・数字だけの省略形は書けない）';
+  const why = 'upload.listen.host は住所 1 つ（全 interface・空文字・数字だけの省略形・英数字と . : % - _ 以外の字は書けない）';
   if (v === '' || v !== v.trim()) bad(why);
+  // 全角の数字などは resolver が ASCII に直して 0.0.0.0 と読む事があるので、書ける字を限る。
+  if (!/^[A-Za-z0-9._:%-]+$/.test(v)) bad(why);
   const kind = net.isIP(v);
   if (kind === 4 && v === '0.0.0.0') bad(why);
   if (kind === 6) {

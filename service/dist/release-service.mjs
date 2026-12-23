@@ -279,8 +279,9 @@ function normalizeActivation(a) {
 }
 function listenHost(v) {
   if (typeof v !== "string") return "127.0.0.1";
-  const why = "upload.listen.host \u306F\u4F4F\u6240 1 \u3064\uFF08\u5168 interface\u30FB\u7A7A\u6587\u5B57\u30FB\u6570\u5B57\u3060\u3051\u306E\u7701\u7565\u5F62\u306F\u66F8\u3051\u306A\u3044\uFF09";
+  const why = "upload.listen.host \u306F\u4F4F\u6240 1 \u3064\uFF08\u5168 interface\u30FB\u7A7A\u6587\u5B57\u30FB\u6570\u5B57\u3060\u3051\u306E\u7701\u7565\u5F62\u30FB\u82F1\u6570\u5B57\u3068 . : % - _ \u4EE5\u5916\u306E\u5B57\u306F\u66F8\u3051\u306A\u3044\uFF09";
   if (v === "" || v !== v.trim()) bad(why);
+  if (!/^[A-Za-z0-9._:%-]+$/.test(v)) bad(why);
   const kind = net.isIP(v);
   if (kind === 4 && v === "0.0.0.0") bad(why);
   if (kind === 6) {
@@ -2292,6 +2293,8 @@ async function start(config, { executors = {}, now = () => /* @__PURE__ */ new D
     let closed = false;
     let tick = null;
     if (idle) {
+      const everyMs = Math.max(20, Math.min(1e3, Math.floor(idle.graceMs / 4)));
+      let sawBusy = false;
       tick = setInterval(() => {
         if (closed) return;
         let a;
@@ -2300,12 +2303,19 @@ async function start(config, { executors = {}, now = () => /* @__PURE__ */ new D
         } catch {
           return touch();
         }
-        if (isBusy(a)) return touch();
-        if (performance.now() - quietSince < idle.graceMs) return;
+        if (isBusy(a)) {
+          sawBusy = true;
+          return touch();
+        }
+        if (sawBusy) {
+          sawBusy = false;
+          return touch();
+        }
+        if (performance.now() - quietSince < idle.graceMs + everyMs) return;
         clearInterval(tick);
         tick = null;
         idle.onIdle(a);
-      }, Math.max(20, Math.min(1e3, Math.floor(idle.graceMs / 4))));
+      }, everyMs);
     }
     return {
       core,

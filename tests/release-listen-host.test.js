@@ -14,13 +14,13 @@ const make = (upload) => normalizeConfig({
 });
 
 test('listen.host: 全 interface を指す値・空文字・数字だけの省略形は ConfigError', () => {
-  for (const host of ['0.0.0.0', '::', '::0', '0:0:0:0:0:0:0:0', '::ffff:0.0.0.0', '', ' 127.0.0.1', '0', '0.0', '127.1', '0x0', '0X7f.1']) {
+  for (const host of ['0.0.0.0', '::', '::0', '0:0:0:0:0:0:0:0', '::ffff:0.0.0.0', '', ' 127.0.0.1', '0', '0.0', '127.1', '0x0', '0X7f.1', '０.０.０.０', '[::]', '*', '0.0.0.0/0', 'a b', 'a/b']) {
     assert.throws(() => make({ listen: { host, port: 0 } }), (e) => e instanceof ConfigError && /listen[.]host/.test(e.message), JSON.stringify(host));
   }
 });
 
 test('listen.host: 住所 1 つ・名前はそのまま通し、無い時は 127.0.0.1', () => {
-  for (const host of ['127.0.0.1', '192.0.2.10', '::1', 'fe80::1', 'localhost', 'mac.example.invalid']) {
+  for (const host of ['127.0.0.1', '192.0.2.10', '::1', 'fe80::1', 'localhost', 'mac.example.invalid', 'fe80::1%en0', '1host.example.invalid', 'my_host']) {
     assert.equal(make({ listen: { host, port: 0 } }).upload.host, host);
   }
   assert.equal(make(undefined).upload.host, '127.0.0.1');

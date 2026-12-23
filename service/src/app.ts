@@ -62,6 +62,8 @@ export async function start(config, { executors = {}, now = () => new Date(), ac
     let closed = false;
     let tick = null;
     if (idle) {
+      const everyMs = Math.max(20, Math.min(1000, Math.floor(idle.graceMs / 4)));
+      let sawBusy = false;
       tick = setInterval(() => {
         if (closed) return;
         let a;
@@ -70,12 +72,21 @@ export async function start(config, { executors = {}, now = () => new Date(), ac
         } catch {
           return touch(); // 読めない時は止めない
         }
-        if (isBusy(a)) return touch();
-        if (performance.now() - quietSince < idle.graceMs) return;
+        if (isBusy(a)) {
+          sawBusy = true;
+          return touch();
+        }
+        // busy の後で初めて静かだと見た時刻から測り直す（busy が終わった正確な時刻は分からないので、遅い側へ倒す）。
+        if (sawBusy) {
+          sawBusy = false;
+          return touch();
+        }
+        // 判定と判定の間に始まって終わった HTTP の転送は見えないので、間隔 1 つ分を足して待つ。
+        if (performance.now() - quietSince < idle.graceMs + everyMs) return;
         clearInterval(tick);
         tick = null;
         idle.onIdle(a); // 同じ tick の中で close まで進める事（間に要求を受けない）
-      }, Math.max(20, Math.min(1000, Math.floor(idle.graceMs / 4))));
+      }, everyMs);
     }
 
     return {
