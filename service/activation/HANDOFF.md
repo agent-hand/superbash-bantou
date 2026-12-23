@@ -1,6 +1,31 @@
 # SB-B 引継ぎ（agent-hand/superbash#24）
 
-## 2026-12-23 23:05 追記: PR #29 と CI の状況（SB-B。最新。担当範囲は完了、統合は SB-A 待ち）
+## 2026-12-23 追記（3 回目）: PR #29 は merge 済み（SB-B。最新。担当範囲は完了）
+
+この追記の commit は PR #29 の merge の後に `feat/sb-b-worker` へ足した物で、統合先 `feat/r10-on-demand` には入っていない（取り込むかは SB-A が決める）。
+
+### 確認できた事実
+
+- PR #29 は MERGED（`mergedAt` 2026-12-23T13:58:47Z、merge commit `219a1cc`、head `1eddf14`）。統合先の log には `67ef3c8`（SB-B の worker の merge）、`67eee33`（合流後の dist の作り直し）、`219a1cc`（引継ぎの追記の merge）、`d580f03`（起動元 release-activate を契約へ入れる）、`a673a71`（版 0.10.0-rc.1）が在る。
+- PR #29 の CI: macos は run 51348173730 が pass（2m26s）、run 51348158069 は pending のまま。linux は 2 run とも fail（前の節のとおり `git diff --exit-code`、差分は `service/dist/release-service.mjs` だけ）。
+- 手元の macOS（node v24.16.0、arm64）で `1eddf14` を別 dir（`/tmp/sbb-build/ci-mac`）へ書き出し、`npm ci`・`npm run build`・`node --test` を行った。全体 1 回目は tests 192・pass 190・fail 1・skipped 1。落ちたのは `tests/release-bundle.test.js:94`「梱包: 2 つの app の dmg と…」で、job が `dmg-create` の段で failed（`error_code: signature-mismatch`、「dmg の梱包が失敗（dmg-create）」）。その file だけの再実行は書き出し先・worktree とも 3 回ずつ 4 件通過、全体の再実行 2 回は pass 191・fail 0・skipped 1。
+- 基点 `a00aead` を同じ手順で書き出した全体 1 回は tests 179・pass 178・fail 0・skipped 1。
+- SB-B の変更 file（`git diff --name-only a00aead 1eddf14` の 16 file）に梱包の code と test は無い。
+- 自分の残留 process は無い。
+
+### 未検証・残件
+
+- 梱包の test が全体実行で 1 回だけ落ちた原因。再現は 1/3 回で、基点では 1 回しか回していないので、この変更と無関係とは言い切れない。落ちた時は CI 待ちの別 command が並行していたが、関係は確かめていない。log は `/tmp/sbb-build/ci-mac-test.log`（手元だけ）。
+- 統合先 `a673a71` の CI の合否は見ていない（SB-A の範囲）。
+- 前の節・その前の節の未検証（system domain での権限分離、idle 終了直後の再要求の約 5 秒の遅れ、keychain の施錠、idle 判定直後に始まった HTTP 転送の競合、SB-C の `receiver.activity()` と合わせた動作）は変わらず残る。
+
+### 次に再開する手順
+
+1. #24 と #21 の新しいコメントを読む。
+2. `gh run list -R agent-hand/superbash-bantou --branch feat/r10-on-demand` で統合先の CI を見る。
+3. 梱包の test の失敗を追うなら、`node --test` の全体を繰り返して `dmg-create` の失敗の stderr を取る。
+
+## 2026-12-23 23:05 追記: PR #29 と CI の状況（SB-B。この節は merge の前の時点。最新は上の節）
 
 PR: https://github.com/agent-hand/superbash-bantou/pull/29 （`feat/r10-on-demand` 宛て、実装の commit は `9e50ee7`、OPEN）。#24 に引継ぎのコメントを投稿済み。
 
