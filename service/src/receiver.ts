@@ -91,8 +91,8 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
         }
       });
       rs.on('end', () =>
-        res.end(() => {
-          ended = true;
+        res.end((e) => {
+          if (!e) ended = true;
           finish();
         }),
       );
@@ -135,7 +135,7 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
       // 接続を閉じる事がある（Content-Length と Connection: close）。その時も渡し終えているので served。
       // 0 byte の物は書き終えた数では区別できないので、応答の終了まで届いた時だけ served。
       const sent = await sendAll(fs.createReadStream(file, { fd, start: 0 }), res);
-      if (sent.ended || (st.size > 0 && sent.flushed === st.size)) {
+      if (st.size === 0 ? sent.ended : sent.flushed === st.size) {
         store.audit(dl.principal, 'download-served', dl.id, { job_id: job.id, name: art.name, bytes: st.size });
       } else {
         // 途中で切れた物は使用済みのまま。取り直すには token を発行し直す。

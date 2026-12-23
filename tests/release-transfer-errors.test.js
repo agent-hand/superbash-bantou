@@ -464,3 +464,38 @@ test('GET: 0 byte の成果物も、応答の終了まで渡した時だけ down
     assert.deepEqual(receiver.activity(), { inflight: 0, leaseUntil: null });
   }, { artifact: Buffer.alloc(0) });
 });
+
+test('sendAll: 閉じた応答へは何も書かず ended も立てない（0 byte でも served の根拠にならない）。応答の終了まで届いた時だけ ended', async () => {
+  const { EventEmitter } = require('node:events');
+  const { Readable } = require('node:stream');
+  const source = fs.readFileSync(path.join(__dirname, '../service/src/receiver.ts'), 'utf8');
+  const start = source.indexOf('  function sendAll(');
+  const end = source.indexOf('\n  }\n', start);
+  assert.ok(start > 0 && end > start, 'sendAll が receiver.ts に無い');
+  const sendAll = new Function(source.slice(start, end + 4) + '\nreturn sendAll;')();
+  const fake = (destroyed) => {
+    const res = new EventEmitter();
+    res.destroyed = destroyed;
+    res.written = 0;
+    res.write = (chunk, cb) => { res.written += chunk.length; setImmediate(cb); return true; };
+    res.end = (cb) => setImmediate(cb);
+    return res;
+  };
+  for (const body of [[], [Buffer.alloc(1024)]]) {
+    const gone = fake(true);
+    assert.deepEqual(await sendAll(Readable.from(body), gone), { flushed: 0, ended: false });
+    assert.equal(gone.written, 0);
+    assert.equal(gone.listenerCount('close') + gone.listenerCount('drain'), 0);
+  }
+  const open = fake(false);
+  assert.deepEqual(await sendAll(Readable.from([]), open), { flushed: 0, ended: true });
+  const full = fake(false);
+  assert.deepEqual(await sendAll(Readable.from([Buffer.alloc(1024)]), full), { flushed: 1024, ended: true });
+  const failed = fake(false);
+  failed.end = (cb) => setImmediate(() => cb(new Error('finished')));
+  assert.deepEqual(await sendAll(Readable.from([]), failed), { flushed: 0, ended: false });
+  const stalled = fake(false);
+  stalled.write = (chunk, cb) => { setImmediate(() => cb(new Error('destroyed'))); return false; };
+  assert.deepEqual(await sendAll(Readable.from([Buffer.alloc(1024)]), stalled), { flushed: 0, ended: false });
+  assert.equal(stalled.listenerCount('close') + stalled.listenerCount('drain'), 0);
+});
