@@ -2,7 +2,40 @@
 
 契約 7 章で SB-D が書いてよい所は `ops/` なので、引継ぎはこの file に置く（`docs/` は SB-A の持ち物。`docs/handoff-macbuild-sign-release.md` へは書いていない）。
 
-## 2026-12-23 21:31 JST: `isolate-fetch.sh --start` の成功経路を実測、配備対象待ちで中断（最新）
+## 2026-12-23 21:46 JST: サム回答後の再開。隔離 worker の script を追加、Q1 と SB-B/C 待ちで中断（最新）
+
+正式配備・切替・別 Mac からの実測は未着手のまま。この回は mac200 に触れていない（手元の Mac と GitHub の読み取り、branch への push、#22 への投稿だけ）。
+
+### 確認できた事実
+- サムの回答（#22 のコメント 7992743980）で Q2・Q3・Q4 は回答済み。契約は `55d9b58` で「tag v0.10.0-rc.1 + Release + commit 完全 ID の固定取得」に更新され、この branch へ merge 済み。
+- Q1（LAN 入口）と toolset の正式配布元の確定まで、本番の切替は保留（利用者の指示）。本番の待受範囲・鍵・台帳・既存クライアントは変えない。
+- SB-A の再レビュー（`bdb78b8`）: static test の指摘は解消。全体の `node --test` は tests 196・pass 195・fail 0・skipped 1（SB-A の実行）。`ops/sb-d/inventory.md` は公開範囲のサム回答（コメント 7992945053）まで統合しない。統合する時は PR を `feat/r10-on-demand` 宛てに出す（PR は 0 件）。
+- SB-B・SB-C の branch は remote に無い。tag は 0 件（`git ls-remote --tags origin` が空）。
+
+### 実施内容
+- `ops/sb-d/inventory.sh`・`inventory.md`・`test/evidence.test.mjs` から home の path の直書きを除いた（`bdb78b8`、push 済み）。
+- `ops/sb-d/isolate-worker.sh` を追加。mac200 の別 dir（`/var/db/superbash-release-sbdiso`）・別 label（`…-sbdiso`）・loopback の別 port（入口 17398、受け渡し口 8447）に、socket activation の worker と入口を 1 組立てる。サブコマンドは `render`・`up`・`status`・`poke`・`watch-idle`・`down`。本番は読むだけ。
+
+### テスト・検証（手元の Mac、偽 root）
+- `isolate-worker.sh render`: rc=0。worker の plist は ProgramArguments が `node …/service/dist/release-service.mjs`、環境変数は `RELEASE_SERVICE_CONFIG` だけ、RunAtLoad・KeepAlive は 0、Sockets は 2 個（r4-remote 0666、r10-sign 0600）。入口の plist は `npx -y superbash@0.4.2 … git+https://…#<commit 40 桁>`。設定は `activation={mode:launchd, idleGraceSeconds}`、mode 600。
+- 拒否 6 件はすべて rc=2（短い commit、`--idle 0`、`--out` に既存の設定、隔離 dir の名前違い、`up` の sha の形違い、知らないサブコマンド）。隔離 dir は作られていない。
+- `tests/static.test.js` 3 件 pass、`ops/sb-d/test/evidence.test.mjs` 17 件 pass。
+- universal fixture: `make-fixture.sh --universal` が rc=0（arch は x86_64,arm64）。`verify-artifact.sh` は sha256・archs・run が pass、`codesign_verify` は fail（未署名の入力なので想定どおり、rc=1）。
+
+### 未実施・未検証
+- `isolate-worker.sh` の `up`・`poke`・`watch-idle`・`down` は一度も実行していない（launchd を使うので mac200 でしか試せない。SB-B の worker の実装も未着）。
+- Sockets の名前（今は主体の名前）と、worker が受け取る fd と `sockets[]` の照合の仕方は SB-B の実装待ちの仮定。`activation` の key 名も契約からの読み取りで、実装との照合は未実施。
+- 2 章の worker 起動・idle 終了・旧 job 保持・復旧、3 章の切替、4 章の別 Mac の実測はすべて未着手。
+- mac200 での `snapshot.sh take`、修正後の `inventory.sh` の再実行は未実施。
+
+### 再開の手順
+1. #22 を読み、Q1 の確定・`inventory.md` の公開範囲の回答・SB-B/C の branch・tag `v0.10.0-rc.1` の有無を確認する。
+2. SB-B の branch が出たら、plist の Sockets の名前・`activation` の形・idle の既定値を `isolate-worker.sh` と照合して直す。
+3. tag と Release が出たら、`isolate-fetch.sh --entry superbash@0.4.2 --entry-integrity <値> --toolset git+https://github.com/agent-hand/superbash-bantou.git#<commit 40 桁>` で取得・照合する（手元、次に mac200 の fresh cache）。
+4. サムの承認を #22 で得てから、mac200 で `snapshot.sh plan` → `isolate-worker.sh up --commit … --tgz … --tgz-sha256 … --with-ledger` → `poke` → `watch-idle` → `down`。本番の job の pid と設定の sha が前後で同じ事を `status` で確かめる。
+5. Q1 の確定後に切替の範囲を SB-A・サムと #22 で調整する。
+
+## 2026-12-23 21:31 JST: `isolate-fetch.sh --start` の成功経路を実測、配備対象待ちで中断（旧。サム回答・契約更新は上の節が新しい）
 
 状態は下の 2 節と同じ（正式配備・切替・別 Mac からの実測は未着手）。この節は、下の節の「未検証」のうち `isolate-fetch.sh --start` の分だけを更新する。mac200 には触れていない（手元の Mac の loopback 17499 と GitHub・npm の読み取りだけ）。
 
