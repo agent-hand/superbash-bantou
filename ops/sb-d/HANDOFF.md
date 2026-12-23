@@ -2,7 +2,43 @@
 
 契約 7 章で SB-D が書いてよい所は `ops/` なので、引継ぎはこの file に置く（`docs/` は SB-A の持ち物。`docs/handoff-macbuild-sign-release.md` へは書いていない）。
 
-## 2026-12-23 21:48 JST: mac200 の読み取り 2 件と、契約の先頭 commit を固定した取得・起動を実測。Q1 と SB-B/C・tag 待ちで中断（最新）
+## 2026-12-23 21:51 JST: archive の `.tar.gz` を照合で落とす修正、`snapshot.sh` の偽 root 試験。Q1 と SB-B/C・tag 待ちで中断（最新）
+
+正式配備・切替・別 Mac からの実測は未着手のまま。この回は mac200 に触れていない（手元の loopback 17499・一時 cache・偽 root だけ）。
+
+### 確認できた事実
+- #22 は 13 件。13 件目は SB-A のレビュー（issuecomment-7993206576）で、`a6c4ae5`・`6897fe6` に指摘なし。統合の順番は「SB-B・SB-C の PR の後に `feat/sb-d-deploy` を `feat/r10-on-demand` 宛ての PR で受け取り、その後に tag `v0.10.0-rc.1` を作る」。`isolate-worker.sh` は SB-A も読んだだけで、実行はしていない。
+- `origin/feat/r10-on-demand` は `a5895ad` へ進んだ（この回に merge）。tag は 0 件、Release は空、SB-B・SB-C の branch は remote に無い。サムの新しい回答は無い。
+- superbash 0.4.2 は、頂が `package/` でない tarball を toolset として受けない。GitHub の `archive/<commit>.tar.gz` は頂が `superbash-bantou-<commit>/` で、起動時に「tarball に package/ が無い」で止まる（`isolate-start-targz-20261223-214909.log`、rc=1）。https の URL で配る場合は npm pack の形の tgz が要る。
+
+### 変更ファイル
+- `ops/sb-d/isolate-fetch.sh`: https の tarball は、頂が `package/` だけである事を照合に加えた（`top_is_package`）。違えば起動へ進まない。
+- `ops/sb-d/HANDOFF.md`: この節。
+
+### テスト・検証（生 log は `.scratch/sb-d/evidence/`、偽 root は `.scratch/sb-d/tmp/snaproot`）
+- 修正後の `isolate-fetch.sh`（手元、node v26.13.0・npm 11.20.0）:
+  - archive の `.tar.gz`（`55d9b58`、sha256 は期待値と一致）: rc=1、`top_is_package=fail`、`## start` の節は 0（起動していない）。`isolate-targz-reject-20261223-215010.log`。
+  - git の commit 固定（`55d9b58`）で `--start`: rc=0、result=OK（listen・own_process_group・binary_from_fresh_cache・MCP・stopped が pass）。`isolate-start-20261223-215010.log`。
+  - 引数の拒否: `file:` の toolset、`superbash@latest`、port 7391 は各 rc=2。
+  - 終了後: 待受 0、残った process 0、一時 dir 0。`tests/static.test.js` は 3 件 pass。
+- `snapshot.sh` を偽 root（`SBD_ROOT`・`SBD_DEST`・`SBD_LD`・`SBD_NOSUDO=1`、台帳 3 件）で実行:
+  - `plan`: rc=0、`plan=ok`。
+  - `take`（`--approved-by` なし・空）: 各 rc=2 で、控えの dir は作られない。
+  - `take --approved-by`: rc=0、`verify=ok`。控えは 8 file（4 item・`ledger.dump.sql`・`run-acl.txt`・`SOURCE.txt`・`MANIFEST.sha256`）、dir は 700、file は 600、dump_jobs=3・live_jobs=3。
+  - 本番側の `config.json` を変えた後の `verify`: `live config.json=differs`、`verify=ok`（rc=0。`verify` の合否は MANIFEST との照合だけで決まり、live との差は表示だけ）。控えから `cp -p` で戻すと `live config.json=same`。
+  - 控えの `config.json` を壊した後の `verify`: rc=1、`manifest config.json=fail`、`verify=failed`。
+  - toolset の file を消した後: `plan` は rc=1（`plan=incomplete`）、`take` は rc=1 で控えは増えない。
+
+### この試験が示さない事
+- 偽 root は sudo・`_sbrelease`・実物の plist と台帳を通らない。mac200 での `snapshot.sh take` は未実施（サムの承認を #22 で得てから）。
+- `snapshot.sh` に戻す操作は無い。切替と rollback の script は未作成で、SB-B の plist の形が出てから書く。
+- `55d9b58` は tag ではない。配備対象の取得・照合としては数えない。merge した `a5895ad` での取得・起動は未実施。
+- `isolate-worker.sh` の `up`〜`down`、worker の起動・idle 終了・旧 job 保持、2〜4 章は未着手のまま。
+
+### 再開の手順
+下の 21:46 の節の 1〜5 と同じ。加えて、toolset を https の URL で配ると決まった場合は、asset が npm pack の形（頂が `package/`）である事を `isolate-fetch.sh` で先に確かめる。
+
+## 2026-12-23 21:48 JST: mac200 の読み取り 2 件と、契約の先頭 commit を固定した取得・起動を実測。Q1 と SB-B/C・tag 待ちで中断（旧）
 
 正式配備・切替・別 Mac からの実測は未着手のまま。この回の mac200 は読み取りだけ（`inventory.sh` と `snapshot.sh plan`）。repo の file の変更はこの引継ぎだけ。
 

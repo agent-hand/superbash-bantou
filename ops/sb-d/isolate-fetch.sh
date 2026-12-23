@@ -93,6 +93,9 @@ check_url() { # <label> <url> <期待 integrity> <期待 sha256>
   echo "## $1 <url>（host=$(print -r -- "$2" | sed -E 's#https://([^/]+)/.*#\1#')）"
   curl -fsSL --proto '=https' --proto-redir '=https' -m 120 -o $f "$2" || { echo '  fetch=fail'; return 1; }
   echo "  fetched: bytes=$(stat -f %z $f) sha256=$(hash256 $f) integrity=$(hash512 $f)"
+  local top=$(tar tzf $f 2>/dev/null | cut -d/ -f1 | sort -u | tr '\n' ' ')
+  # superbash 0.4.2 は頂が package/ の tgz だけを toolset として受ける（GitHub の archive/<commit>.tar.gz は頂が <repo>-<commit>/ なので不可）
+  if [ "$top" = 'package ' ]; then echo '  top_is_package=pass'; else echo "  top_is_package=fail（頂=${top:-読めない}。npm pack の形の tgz だけ受ける）"; ok=1; fi
   cmp fetched_vs_expected_integrity "$(hash512 $f)" "$3" || ok=1
   cmp fetched_vs_expected_sha256 "$(hash256 $f)" "$4" || ok=1
   return $ok
