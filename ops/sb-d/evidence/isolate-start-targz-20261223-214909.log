@@ -1,0 +1,18 @@
+date=2026-12-23 21:49:10 JST host=<local> node=v26.13.0 npm=11.20.0
+registry=https://registry.npmjs.org/ cache=fresh（1 files）
+## entry superbash@0.4.2
+  registry: name=superbash version=0.4.2 shasum=9aef1739ed2948cd858f6bc41504f634a09bebcf
+  registry: tarball=https://registry.npmjs.org/superbash/-/superbash-0.4.2.tgz integrity=sha512-6txlKs1bHaottkKJ3yVrYjPAy6RTOGQ9bzeSN4U6UkRMWNdwwM+aNeJVSV/nuqSNWNSRpR1wWP7nbCVP9PhShA==
+  fetched: bytes=1676 sha256=2b833c96a2517a5afab4d966aa5e0388c4d4ff71a73f2946b3c9ca8317c539e0 integrity=sha512-6txlKs1bHaottkKJ3yVrYjPAy6RTOGQ9bzeSN4U6UkRMWNdwwM+aNeJVSV/nuqSNWNSRpR1wWP7nbCVP9PhShA==
+  fetched_vs_registry=pass
+  fetched_vs_expected_integrity=pass
+  fetched_vs_expected_sha256=skip（期待値なし）
+## toolset <url>（host=github.com）
+  fetched: bytes=396861 sha256=9818f975a0114554ed90139bacb2ccecf09dff1dcf82d3b9fd2cee4e6bc1078f integrity=sha512-RBE1DSiWAmfkE8EO56iRlLfTzSbpl4sJfKui7Z+ust20gx5dd7v3H/xeZt9O1qqOulm4yU0ObNW25WwWzBQ2AA==
+  fetched_vs_expected_integrity=skip（期待値なし）
+  fetched_vs_expected_sha256=pass
+## start（隔離 127.0.0.1:17499）
+  argv=npx -y superbash@0.4.2 --host 127.0.0.1 --port 17499 --allow-cmd release https://github.com/agent-hand/superbash-bantou/archive/55d9b587df222bc7b52640b2df874721a0ac9dd4.tar.gz
+  listen=fail（err: superbash: tarball に package/ が無い: <tmp>/sbd-iso.cNZvCn/cache/_superbash/.fetch-50874/superbash-bantou-0.9.0.tgz ）
+  stopped=pass（待受なし）
+result=FAILED
