@@ -2,7 +2,37 @@
 
 契約 7 章で SB-D が書いてよい所は `ops/` なので、引継ぎはこの file に置く（`docs/` は SB-A の持ち物。`docs/handoff-macbuild-sign-release.md` へは書いていない）。
 
-## 2026-12-23 21:46 JST: サム回答後の再開。隔離 worker の script を追加、Q1 と SB-B/C 待ちで中断（最新）
+## 2026-12-23 21:48 JST: mac200 の読み取り 2 件と、契約の先頭 commit を固定した取得・起動を実測。Q1 と SB-B/C・tag 待ちで中断（最新）
+
+正式配備・切替・別 Mac からの実測は未着手のまま。この回の mac200 は読み取りだけ（`inventory.sh` と `snapshot.sh plan`）。repo の file の変更はこの引継ぎだけ。
+
+### 確認できた事実（21:47 の読み取り）
+- #22 のコメントは 11 件で、自分の再開点（issuecomment-7993086959）より後の新着なし。agent-messenger も新着なし。
+- SB-B・SB-C の branch は remote に無い。tag は 0 件、`gh release list` は空、統合 branch 宛ての PR は 0 件。`origin/feat/r10-on-demand` は `55d9b58` のまま（この branch は behind=0）。
+- `launch_activate_socket`・`idleGraceSeconds`・`activation` を `service/src`・`ops`（`ops/sb-d` を除く）に含む remote branch は 0 本。
+
+### テスト・検証（生 log は `.scratch/sb-d/evidence/`）
+- mac200 で修正後の `inventory.sh` を再実行（`inventory-20261223-214707.log`）: ssh rc=0、984 行、節 9 個、stderr 0 行、末尾 `inventory_exit=0`。前回（`inventory-20261223-2119.log`、984 行）と、pid・listen・plist の sha・未完了 job・確立済み接続の行（各 27 行）を比べて差 0 行。他の行は比べていない。
+- mac200 で `snapshot.sh plan`（`snapshot-plan-20261223-214739.log`）: `plan=ok`。
+  - entry.plist sha16=d0620a5ef03e0630、service.plist sha16=890381a13651b45f、config.json sha16=88fe6c2007577882（14304 byte）、toolset.tgz sha16=f1179777834a55ab（209397 byte）。
+  - 台帳: jobs=58、unfinished=0（r10-sign succeeded 1、r4-remote failed 18、r4-remote succeeded 39）。
+  - `dest_exists=no`、`existing_snapshots=0`、空き 68473360 KB。
+- 手元の Mac（node v26.13.0・npm 11.20.0）で `isolate-fetch.sh --start`（`isolate-start-20261223-214739.log`）: rc=0、result=OK。
+  - toolset は `git+https://github.com/agent-hand/superbash-bantou.git#55d9b587df222bc7b52640b2df874721a0ac9dd4`。pack は name=superbash-bantou version=0.9.0、207189 byte、sha256 b621dc1d833ab472b9596e62a21ac3df756bf0d348dfa4c34de51d1e359c096f（期待値なしで skip）。先頭 16 桁は a00aead の時の値と同じ。
+  - entry は fetched_vs_registry=pass、fetched_vs_expected_integrity=pass。
+  - listen=ok（127.0.0.1:17499）、own_process_group=pass、binary_from_fresh_cache=pass、MCP は superbash 0.4.2・has_release=true・has_prepare_download=true、stopped=pass。
+  - 終了後: 待受 0、残った process 0、一時 dir 0。
+
+### この実測が示さない事
+- `55d9b58` は統合 branch の先頭で、tag `v0.10.0-rc.1` ではない（tag は未着）。配備対象の取得・照合としては数えない。version は 0.9.0 のまま。
+- `snapshot.sh` は `plan` だけ。`take`（mac200 への書き込み）は未実施で、サムの承認を #22 で得てから行う。
+- 下の 21:46 の節の「未実施・未検証」のうち、解消したのは「修正後の `inventory.sh` の再実行」だけ。`isolate-worker.sh` の `up`〜`down`、2〜4 章は未着手のまま。
+- mac200 の node・npm での `isolate-fetch.sh` は未実施（mac200 の fresh cache への取得は書き込みを伴うので、承認後）。
+
+### 再開の手順
+下の 21:46 の節の 1〜5 と同じ。4 の `snapshot.sh plan` は今回の値（上）と比べ、sha16・jobs・unfinished が変わっていない事を確かめてから `take` へ進む。
+
+## 2026-12-23 21:46 JST: サム回答後の再開。隔離 worker の script を追加、Q1 と SB-B/C 待ちで中断（旧。`inventory.sh` の再実行は上の節で実施済み）
 
 正式配備・切替・別 Mac からの実測は未着手のまま。この回は mac200 に触れていない（手元の Mac と GitHub の読み取り、branch への push、#22 への投稿だけ）。
 
