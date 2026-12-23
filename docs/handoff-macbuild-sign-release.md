@@ -432,3 +432,39 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 2. SB-B・SB-C の PR ごとに、`.scratch/r21` の下へ detached worktree を作り、担当の範囲の外の変更・dist と版の変更が無い事、`npm ci` → `npm run build` → `git diff --exit-code` → `node --test`、秘密の検索を確かめる。`tests/release-daemon.test.js` は CPU 負荷 4 本つきで 40 回以上繰り返す。
 3. `feat/r10-on-demand` へ統合し、SB-A が dist を作り直す。その後に SB-D の PR を受け取る。
 4. `package.json` と `.manifest/toolconfig.json` の版を `0.10.0-rc.1` にし、fresh cache で 2 回 pack して同じ物になる事を確かめてから、tag `v0.10.0-rc.1` と prerelease を作る。commit の完全な ID・sha256・sha512 を #22 へ書く。
+
+## SB-A 引継ぎ（2026-12-23 23:20 JST 時点、agent-hand/superbash#21）
+
+この節が最新。これより前の節は当時の状態。
+
+### 実施した事
+
+- 統合 branch `feat/r10-on-demand`（基点 `b5704cb`）に PR #28（SB-D）・#29（SB-B）・#30 を merge 済み。版は `0.10.0-rc.1`（`a673a71`）。
+- `8cf8074`: `ops/sb-d/inventory.md` を統合 branch の先端から削除。#22 のコメント 7992945053 で「サムの回答までは統合しない」と書いた file が PR #28 の合流で入っていた（SB-A の見落とし）。#21 に報告済み。
+- `9a6a8f9`: 待ち時間の設定（`RELEASE_SERVICE_WAIT_MS`）の範囲外と受け渡し口の二重 close の回帰 test を追加し、無通信 120 秒の切断と `RELEASE_SERVICE_WAIT_MS` を `docs/on-demand-signing.md` に追記。
+- SB-B の引継ぎ追記 `7e0d001`（`service/activation/HANDOFF.md` だけ）を merge。
+
+### 確認できた事（SB-A の実行、macOS）
+
+- `9a6a8f9` で `node --test`: tests 243・pass 242・fail 0・skipped 1。
+- `9a6a8f9` の `git archive` から `npm pack` を 2 回: 2 回とも同じ byte 列（86 file）。`ops/`・`inventory`・`.scratch` は package に入っていない。秘密の pattern（private key、GitHub・npm の token など）と LAN address・home の path の一致は 0 件。
+- `npm ci` と `npm run build` の後、dist の 7 file は追跡中の物と一致。
+- linux の CI は `a673a71`・`8cf8074`・`9a6a8f9` で success。
+
+### 未検証・未実施
+
+- macOS の CI は queued のままで、結果を確認していない。
+- tag `v0.10.0-rc.1`・GitHub Release・固定 ref・ハッシュは未確定。pack のハッシュは commit ごとの候補値で、#21 のコメントに記録する。
+- SB-D の実機受入（mac200）は未実施。正式配備に SB-A は触れていない。
+- `ops/sb-d/HANDOFF.md` と `ops/sb-d/evidence/` に LAN の address・home の path に当たる行がある（SB-A が数えた範囲で 1 行と 3 行）。行ごとの確認はしていない。
+
+### 阻害要因
+
+- `ops/sb-d/inventory.md` は `aaa47a7`（`feat/sb-d-deploy`）以降の公開の履歴と統合 branch の履歴に在る。履歴から消すには force push が要る。消すかそのままにするかはサムの判断待ち（#21）。判断が出るまで tag と Release は作らない。
+
+### 再開の手順
+
+1. #21・#22 でサムの回答を確認する。
+2. 「そのまま」の時: 統合 branch の先端で `node --test` と pack 2 回の一致を取り直し、tag `v0.10.0-rc.1` を打ち、Release に tgz を置き、固定 ref（commit SHA）・sha256・sha512 を `docs/on-demand-signing.md` と #21 に書く。その後 #22 で SB-D に実機受入を依頼する。
+3. 「履歴から消す」の時: 書き換えの範囲と手順を #21 で確認してから行う。他担当の branch は SB-A からは操作しない。
+4. macOS の CI が queued のままなら、runner の状態を #21 でサムに確認する。
