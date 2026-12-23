@@ -520,7 +520,8 @@ function sha256Fd(file, fd) {
     fs4.createReadStream(file, { fd, start: 0, autoClose: false }).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex")));
   });
 }
-async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Date() }) {
+var SOCKET_IDLE_MS = 12e4;
+async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Date(), socketIdleMs = SOCKET_IDLE_MS }) {
   const incoming = path2.join(config.dataDir, "incoming");
   const kept = path2.join(config.dataDir, "uploads");
   fs4.rmSync(incoming, { recursive: true, force: true });
@@ -529,6 +530,42 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
   for (const u of store.uploadsIn("receiving")) {
     store.setUploadState(u.id, "rejected");
     store.audit(u.principal, "upload-rejected", u.id, { reason: "interrupted" });
+  }
+  function sendAll(rs, res) {
+    return new Promise((resolve) => {
+      let flushed = 0;
+      let ended = false;
+      let done = false;
+      const resume = () => rs.resume();
+      const finish = () => {
+        if (done) return;
+        done = true;
+        res.removeListener("close", finish);
+        res.removeListener("drain", resume);
+        rs.destroy();
+        resolve({ flushed, ended });
+      };
+      if (res.destroyed) return finish();
+      res.once("close", finish);
+      rs.on("error", finish);
+      rs.on("data", (chunk) => {
+        const more = res.write(chunk, (e) => {
+          if (e) finish();
+          else flushed += chunk.length;
+        });
+        if (!more && !done) {
+          rs.pause();
+          res.once("drain", resume);
+        }
+      });
+      rs.on(
+        "end",
+        () => res.end((e) => {
+          if (!e) ended = true;
+          finish();
+        })
+      );
+    });
   }
   async function serveDownload(req, res, token, send) {
     if (req.method !== "GET") return send(405);
@@ -560,10 +597,10 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
       if (!store.claimDownload(dl.id, stamp(now()))) return send(409);
       res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": st.size, "X-Content-Sha256": art.sha256, Connection: "close" });
       handed = true;
-      try {
-        await pipeline(fs4.createReadStream(file, { fd, start: 0 }), res);
+      const sent = await sendAll(fs4.createReadStream(file, { fd, start: 0 }), res);
+      if (st.size === 0 ? sent.ended : sent.flushed === st.size) {
         store.audit(dl.principal, "download-served", dl.id, { job_id: job.id, name: art.name, bytes: st.size });
-      } catch {
+      } else {
         store.audit(dl.principal, "download-aborted", dl.id, { job_id: job.id, name: art.name });
         res.destroy();
       }
@@ -627,13 +664,21 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
     store.audit(up.principal, "upload-finalized", up.id, { bytes: count });
     send(201);
   }
+  let inflight = 0;
+  let closed = false;
   const listener = (req, res) => {
+    inflight++;
+    let waiting = 2;
+    const release = () => {
+      if (--waiting === 0) inflight--;
+    };
+    res.once("close", release);
     handler(req, res).catch(() => {
       if (!res.headersSent && !res.destroyed) {
         res.writeHead(500, { Connection: "close" });
         res.end();
       }
-    });
+    }).finally(release);
   };
   const tls = config.upload.tls;
   const server = tls ? https.createServer({ cert: fs4.readFileSync(tls.certFile), key: fs4.readFileSync(tls.keyFile) }, listener) : http.createServer(listener);
@@ -641,6 +686,7 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
     server.once("error", reject);
     server.listen(config.upload.port, config.upload.host, resolve);
   });
+  server.setTimeout(socketIdleMs);
   const timer = setInterval(() => {
     try {
       sweepUploads({ config, store, now });
@@ -651,7 +697,23 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
   sweepUploads({ config, store, now });
   return {
     port: server.address().port,
+    /**
+     * worker の生存の理由（docs/on-demand-signing.md 3 章）。
+     * inflight: 受信・送信の途中の HTTP の要求の数。
+     * leaseUntil: pending で期限前の upload・download のうち、最も遅い expires_at。無ければ null。
+     * 期限を過ぎた物は sweep を待たずに数えない。token・URL は載せない。
+     */
+    activity() {
+      if (closed) return { inflight: 0, leaseUntil: null };
+      const t = stamp(now());
+      let leaseUntil = null;
+      for (const r of [...store.uploadsIn("pending"), ...store.downloadsIn("pending")]) {
+        if (r.expires_at > t && (leaseUntil === null || r.expires_at > leaseUntil)) leaseUntil = r.expires_at;
+      }
+      return { inflight, leaseUntil };
+    },
     close() {
+      closed = true;
       clearInterval(timer);
       server.closeAllConnections();
       return new Promise((resolve) => server.close(() => resolve()));

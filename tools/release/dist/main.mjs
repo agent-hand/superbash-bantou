@@ -494,13 +494,31 @@ var help = defineCommand({
 import net from "node:net";
 import path2 from "node:path";
 var SOCKET_ENV = "RELEASE_SERVICE_SOCKET";
+var WAIT_ENV = "RELEASE_SERVICE_WAIT_MS";
 var PROTOCOL = 1;
-var TIMEOUT_MS = 3e4;
+var TOTAL_MS = 3e4;
+var MIN_TOTAL_MS = 100;
+var MAX_TOTAL_MS = 12e4;
 var MAX_REPLY = 1024 * 1024;
+var BACKOFF_MS = [50, 100, 200, 400, 800, 1e3];
+var SHORT_BUDGET_MS = 1e3;
+var RETRY_CODES = /* @__PURE__ */ new Set(["ENOENT", "ECONNREFUSED", "ECONNRESET", "EPIPE"]);
 function unavailable(reason) {
   return { ok: false, error_code: "service-unavailable", error: reason };
 }
-function exchange(socketPath, request) {
+function failure(message, retryable, timedOut = false) {
+  return Object.assign(new Error(message), { retryable, timedOut });
+}
+function totalMs(env) {
+  const raw = env[WAIT_ENV];
+  if (typeof raw !== "string" || !/^[0-9]{1,6}$/.test(raw)) return TOTAL_MS;
+  const n = Number(raw);
+  return n >= MIN_TOTAL_MS && n <= MAX_TOTAL_MS ? n : TOTAL_MS;
+}
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function exchange(socketPath, request, timeoutMs) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ path: socketPath });
     const chunks = [];
@@ -509,15 +527,16 @@ function exchange(socketPath, request) {
     const finish = (fn, v) => {
       if (done) return;
       done = true;
+      clearTimeout(timer);
       socket.destroy();
       fn(v);
     };
-    socket.setTimeout(TIMEOUT_MS, () => finish(reject, new Error("\u5FDC\u7B54\u304C\u6642\u9593\u5185\u306B\u7121\u3044")));
-    socket.on("error", (e) => finish(reject, new Error(`\u5E38\u99D0\u30B5\u30FC\u30D3\u30B9\u306B\u63A5\u7D9A\u3067\u304D\u306A\u3044\uFF08${e?.code || "error"}\uFF09`)));
+    const timer = setTimeout(() => finish(reject, failure("\u5FDC\u7B54\u304C\u6642\u9593\u5185\u306B\u7121\u3044", false, true)), timeoutMs);
+    socket.on("error", (e) => finish(reject, failure(`\u5E38\u99D0\u30B5\u30FC\u30D3\u30B9\u306B\u63A5\u7D9A\u3067\u304D\u306A\u3044\uFF08${e?.code || "error"}\uFF09`, RETRY_CODES.has(e?.code))));
     socket.on("connect", () => socket.write(JSON.stringify(request) + "\n"));
     socket.on("data", (c) => {
       size += c.length;
-      if (size > MAX_REPLY) return finish(reject, new Error("\u5FDC\u7B54\u304C\u5927\u304D\u3059\u304E\u308B"));
+      if (size > MAX_REPLY) return finish(reject, failure("\u5FDC\u7B54\u304C\u5927\u304D\u3059\u304E\u308B", false));
       chunks.push(c);
       const all = Buffer.concat(chunks);
       const nl = all.indexOf(10);
@@ -525,11 +544,29 @@ function exchange(socketPath, request) {
       try {
         finish(resolve, JSON.parse(all.subarray(0, nl).toString("utf8")));
       } catch {
-        finish(reject, new Error("\u5FDC\u7B54\u304C JSON \u3067\u306A\u3044"));
+        finish(reject, failure("\u5FDC\u7B54\u304C JSON \u3067\u306A\u3044", false));
       }
     });
-    socket.on("end", () => finish(reject, new Error("\u5FDC\u7B54\u306E\u524D\u306B\u63A5\u7D9A\u304C\u5207\u308C\u305F")));
+    const cut = () => finish(reject, failure("\u5FDC\u7B54\u306E\u524D\u306B\u63A5\u7D9A\u304C\u5207\u308C\u305F", true));
+    socket.on("end", cut);
+    socket.on("close", cut);
   });
+}
+async function ask(socketPath, request, limitMs) {
+  const deadline = Date.now() + limitMs;
+  let last = null;
+  for (let i = 0; ; i++) {
+    const budget = Math.max(1, deadline - Date.now());
+    try {
+      return await exchange(socketPath, request, budget);
+    } catch (e) {
+      if (e?.timedOut && last && budget <= SHORT_BUDGET_MS) throw last;
+      const wait = BACKOFF_MS[Math.min(i, BACKOFF_MS.length - 1)];
+      if (!e?.retryable || deadline - Date.now() <= wait) throw e;
+      last = e;
+      await sleep(wait);
+    }
+  }
 }
 async function call(op, args5, { env = process.env } = {}) {
   const socketPath = env[SOCKET_ENV];
@@ -538,7 +575,7 @@ async function call(op, args5, { env = process.env } = {}) {
     reply = unavailable(`\u5165\u53E3\u306E\u8A2D\u5B9A\u306B ${SOCKET_ENV}\uFF08\u7D76\u5BFE path\uFF09\u304C\u7121\u3044`);
   } else {
     try {
-      reply = await exchange(socketPath, { v: PROTOCOL, op, args: args5 });
+      reply = await ask(socketPath, { v: PROTOCOL, op, args: args5 }, totalMs(env));
     } catch (e) {
       reply = unavailable(String(e?.message ?? e));
     }
