@@ -491,6 +491,7 @@ var help = defineCommand({
 });
 
 // tools/release/src/lib/client.ts
+import fs2 from "node:fs";
 import net from "node:net";
 import path2 from "node:path";
 var SOCKET_ENV = "RELEASE_SERVICE_SOCKET";
@@ -515,6 +516,13 @@ function totalMs(env) {
   const n = Number(raw);
   return n >= MIN_TOTAL_MS && n <= MAX_TOTAL_MS ? n : TOTAL_MS;
 }
+function notSocket(socketPath) {
+  try {
+    return !fs2.statSync(socketPath).isSocket();
+  } catch {
+    return false;
+  }
+}
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -532,7 +540,7 @@ function exchange(socketPath, request, timeoutMs) {
       fn(v);
     };
     const timer = setTimeout(() => finish(reject, failure("\u5FDC\u7B54\u304C\u6642\u9593\u5185\u306B\u7121\u3044", false, true)), timeoutMs);
-    socket.on("error", (e) => finish(reject, failure(`\u5E38\u99D0\u30B5\u30FC\u30D3\u30B9\u306B\u63A5\u7D9A\u3067\u304D\u306A\u3044\uFF08${e?.code || "error"}\uFF09`, RETRY_CODES.has(e?.code))));
+    socket.on("error", (e) => finish(reject, failure(`\u5E38\u99D0\u30B5\u30FC\u30D3\u30B9\u306B\u63A5\u7D9A\u3067\u304D\u306A\u3044\uFF08${e?.code || "error"}\uFF09`, RETRY_CODES.has(e?.code) && !notSocket(socketPath))));
     socket.on("connect", () => socket.write(JSON.stringify(request) + "\n"));
     socket.on("data", (c) => {
       size += c.length;

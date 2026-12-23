@@ -3,6 +3,7 @@
 // worker の起動を待つ間・終わりかけの worker に当たった時は、全体の制限時間の中でやり直す（docs/on-demand-signing.md 4 章）。
 // やり直すのは、接続できない時と、応答の 1 行より前に切れた時だけ。応答を 1 行受けたら、拒否でもやり直さない。
 
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 
@@ -39,6 +40,17 @@ function totalMs(env: NodeJS.ProcessEnv): number {
   return n >= MIN_TOTAL_MS && n <= MAX_TOTAL_MS ? n : TOTAL_MS;
 }
 
+// socket の場所に socket でない物（通常の file・dir）がある時は設定の誤り。connect の code は OS で違う
+// （macOS は ENOTSOCK、Linux は ECONNREFUSED）ので、code だけでは決めず、場所にある物の種類を見る。
+// 何も無い時（worker の起動待ち）と、見られない時は、ここでは誤りとしない。
+function notSocket(socketPath: string): boolean {
+  try {
+    return !fs.statSync(socketPath).isSocket();
+  } catch {
+    return false;
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -58,7 +70,7 @@ function exchange(socketPath: string, request: unknown, timeoutMs: number): Prom
     };
     // 1 回の試行の上限は、全体の残り時間（無通信ではなく、試行の全体に掛ける）。
     const timer = setTimeout(() => finish(reject, failure('応答が時間内に無い', false, true)), timeoutMs);
-    socket.on('error', (e: any) => finish(reject, failure(`常駐サービスに接続できない（${e?.code || 'error'}）`, RETRY_CODES.has(e?.code))));
+    socket.on('error', (e: any) => finish(reject, failure(`常駐サービスに接続できない（${e?.code || 'error'}）`, RETRY_CODES.has(e?.code) && !notSocket(socketPath))));
     socket.on('connect', () => socket.write(JSON.stringify(request) + '\n'));
     socket.on('data', (c: Buffer) => {
       size += c.length;
