@@ -20,7 +20,7 @@
 
 ## 2. 起動の契約（SB-B が実装、SB-C・SB-D が前提にする）
 
-第一候補は launchd の socket activation。実機で権限分離を保ったまま実証できなければ、別の方式へ進まず #24 / #21 で Sam へ停止報告する（sudo・shell・許可の緩和で補わない）。
+第一候補は launchd の socket activation。実機で権限分離を保ったまま実証できなければ、別の方式へ進まず #24 / #21 で依頼者へ停止報告する（sudo・shell・許可の緩和で補わない）。
 
 - **待ち受け**: 管理設定の `sockets[]` と同じ path・mode の Unix socket を、launchd（system domain の LaunchDaemon）が待ち受ける。worker が居ない間も socket は在り、入口の `connect` は通る。最初の接続で launchd が worker を起動する。`RunAtLoad`・`KeepAlive` は付けない。
 - **worker の process**: 署名専用の user（`UserName`）で動く。`ProgramArguments` は固定で、root の持ち物の配置先にある 3 つの絶対 path だけ: 起動元 `release-activate`、node、`service/dist/release-service.mjs`（`service/src/main.ts` の build の結果）の順。plist に書く環境変数は `RELEASE_SERVICE_CONFIG` だけ。
@@ -75,7 +75,7 @@ SB-B の側:
 
 ## 5. 安全の境界
 
-- LAN: 入口の URL・port・待ち受けの範囲・認証の有無を変えない。受け渡し口は今の LAN の住所 1 つだけ（`0.0.0.0` で待ち受けない）。外部へ公開しない。認証を足さない。
+- LAN: 入口の URL・port・待ち受けの範囲・認証の有無を変えない。受け渡し口は今の LAN の住所 1 つだけ（`0.0.0.0` で待ち受けない。管理設定の `upload.listen.host` が全 interface を指す値（`0.0.0.0`・`::`・空文字・数字だけの省略形）の時は、管理設定の検査で誤りにする）。外部へ公開しない。認証を足さない。
 - 権限: 入口の user は署名の keychain と公開の資格を読めないまま。署名専用の user へ渡る物は、固定の起動引数と管理設定だけ。管理者権限・鍵の読み取り権を広げない。
 - 鍵と台帳: 既存の署名専用 keychain・証明書・TLS の鍵・台帳を作り直さない・置き換えない。
 - 公開: 新しい経路は `verify` と取得だけ。無断で `publish` しない。
@@ -84,10 +84,10 @@ SB-B の側:
 ## 6. 版と配布（SB-A が決め、SB-D が受け取る）
 
 - 次の版の候補は `0.10.0-rc.1`。既に使われていれば正規の次の版にする。公開済みの版・tag・既存の候補を上書きしない。
-- 正規の配布経路（2026-12-23 Sam の回答、#21・#22）: GitHub の正式プレリリース tag `v0.10.0-rc.1`（未使用を確かめてから作る）と GitHub Release、および commit の完全な ID（40 桁）での固定取得。既存の GitHub の toolset 指定（`git+https://github.com/agent-hand/superbash-bantou.git#<commit 40 桁>`）を通常の npx で取得する。npm registry への新規 publish はしない。branch 名・短い ID・手元の tgz を配備の指定に使わない。
+- 正規の配布経路（2026-12-23 の決定、#21・#22）: GitHub の正式プレリリース tag `v0.10.0-rc.1`（未使用を確かめてから作る）と GitHub Release、および commit の完全な ID（40 桁）での固定取得。既存の GitHub の toolset 指定（`git+https://github.com/agent-hand/superbash-bantou.git#<commit 40 桁>`）を通常の npx で取得する。npm registry への新規 publish はしない。branch 名・短い ID・手元の tgz を配備の指定に使わない。
 - プレリリースを作る条件: 全テストの通過、独立レビュー、秘密と非公開の成果物が混ざっていない事の確認。3 つを SB-A が確かめた後に SB-A が作る。
 - `package.json` の `version`・`.manifest/toolconfig.json`・`tools/*/dist`・`service/dist`・build を触るのは SB-A だけ。SB-B・SB-C の PR に dist と版の変更を入れない（統合の時に SB-A が build し直し、dist の再現を確かめる）。
-- SB-A は統合の後、固定 ref（commit の完全な ID と tag）と package の integrity（tarball の SHA-256・SHA-512）を #22 へ渡す。SB-D は fresh な npm cache で正規の経路から取得し、その値と照合する。手元の tgz での同版の置き換えで完了扱いにしない。
+- SB-A は統合の後、固定 ref（commit の完全な ID と tag）と package の integrity（tarball の SHA-256・SHA-512）を #22 へ渡す。`npm pack` の tarball は pack する側の umask で file の権限が変わり、ハッシュも変わる（中身は同じ）。渡す値は umask 022 で作った tarball の値とし、umask に依らない中身の照合値（展開した dir で `find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256`）を併せて渡す。SB-D は fresh な npm cache で正規の経路から取得し、その値と照合する。手元の tgz での同版の置き換えで完了扱いにしない。
 - worker の配置先（root の持ち物）へ置く `service/dist` は、同じ固定版の package から取り出した物で、照合してから置く。
 - 起動元は source（`service/activation/release-activate.c`）を package の `files` に入れて配る。binary は package に入れない。署名機の管理者が、同じ固定版の package から取り出した source を `cc -O2 -Wall -Wextra -o release-activate release-activate.c` で build し、root:wheel・755 で worker の配置先へ置く。source と置いた binary の SHA-256 を配備の証跡に残す。署名専用の user は build しない・書けない。
 - 正式配備の完了は、SB-D の別の Mac からの実測（未登録の CLI と JAI TUI の実物）だけで決める。
@@ -108,3 +108,4 @@ SB-B の側:
 ## 8. 変更の記録
 
 - 2026-12-23（SB-A、#21）: 統合の時に 2 章と 6 章を改めた。SB-B の実装（PR #29）との差 3 点の判断で、(1) `ProgramArguments` の先頭に起動元 `release-activate` を置く、(2) plist の環境変数は `RELEASE_SERVICE_CONFIG` だけのまま、`RELEASE_SERVICE_LISTEN_FDS` は起動元が付け、`RELEASE_SERVICE_IDLE_GRACE_MS` は検証用として残す、(3) 起動元は source を package で配り、署名機で管理者が build して root の持ち物として置く。system domain・署名専用の user での実機の実証は、この時点で未実施。
+- 2026-12-23（SB-A、#21）: 独立レビューの指摘で 5 章と 6 章を改めた。(1) 受け渡し口の `upload.listen.host` が全 interface を指す値の時、管理設定の検査で誤りにする（それまでは文書だけの決まりで、code は検査していなかった）。(2) integrity は umask 022 の tarball の値とし、中身の照合値を併せて渡す。022・077 以外の umask と別の版の npm での値は未確認。

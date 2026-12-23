@@ -2,6 +2,7 @@
 // 製品の違いは、ここの登録値だけで表す（code に製品名の分岐を書かない）。
 
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 
 export const KINDS = Object.freeze(['app-archive', 'cli-archive', 'source-archive']);
@@ -158,6 +159,29 @@ function normalizeActivation(a) {
   return { mode: 'launchd', idleGraceSeconds };
 }
 
+/**
+ * 受け渡し口の待ち受け先。全 interface を指す値は受けない（docs/on-demand-signing.md 5 章）。
+ * 数字だけの省略形（0・0.0・0x0 など）は resolver が 0.0.0.0 と読む事があるので、これも受けない。
+ */
+function listenHost(v) {
+  if (typeof v !== 'string') return '127.0.0.1';
+  const why = 'upload.listen.host は住所 1 つ（全 interface・空文字・数字だけの省略形は書けない）';
+  if (v === '' || v !== v.trim()) bad(why);
+  const kind = net.isIP(v);
+  if (kind === 4 && v === '0.0.0.0') bad(why);
+  if (kind === 6) {
+    let h = '';
+    try {
+      h = new URL(`http://[${v.split('%')[0]}]`).hostname;
+    } catch {
+      bad(why);
+    }
+    if (h === '[::]' || h === '[::ffff:0:0]') bad(why);
+  }
+  if (kind === 0 && (/^[0-9.]+$/.test(v) || /^0x/i.test(v))) bad(why);
+  return v;
+}
+
 export function normalizeConfig(raw) {
   if (!isObj(raw)) bad('object でない');
   const dataDir = absPath(raw.dataDir, 'dataDir');
@@ -177,7 +201,7 @@ export function normalizeConfig(raw) {
   const u = isObj(raw.upload) ? raw.upload : {};
   const listen = isObj(u.listen) ? u.listen : {};
   const upload = {
-    host: typeof listen.host === 'string' ? listen.host : '127.0.0.1',
+    host: listenHost(listen.host),
     port: Number.isSafeInteger(listen.port) && listen.port >= 0 ? listen.port : 0,
     publicBase: typeof u.publicBase === 'string' ? u.publicBase.replace(/\/+$/, '') : null,
     tls: isObj(u.tls) ? { certFile: absPath(u.tls.certFile, 'upload.tls.certFile'), keyFile: absPath(u.tls.keyFile, 'upload.tls.keyFile') } : null,

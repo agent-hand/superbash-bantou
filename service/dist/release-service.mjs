@@ -145,6 +145,7 @@ function stamp(date) {
 
 // service/src/config.ts
 import fs2 from "node:fs";
+import net from "node:net";
 import path2 from "node:path";
 var KINDS = Object.freeze(["app-archive", "cli-archive", "source-archive"]);
 var PERMS = Object.freeze(["upload", "verify", "publish"]);
@@ -276,6 +277,24 @@ function normalizeActivation(a) {
   if (idleGraceSeconds > 86400) bad("activation.idleGraceSeconds \u306F 86400 \u4EE5\u4E0B");
   return { mode: "launchd", idleGraceSeconds };
 }
+function listenHost(v) {
+  if (typeof v !== "string") return "127.0.0.1";
+  const why = "upload.listen.host \u306F\u4F4F\u6240 1 \u3064\uFF08\u5168 interface\u30FB\u7A7A\u6587\u5B57\u30FB\u6570\u5B57\u3060\u3051\u306E\u7701\u7565\u5F62\u306F\u66F8\u3051\u306A\u3044\uFF09";
+  if (v === "" || v !== v.trim()) bad(why);
+  const kind = net.isIP(v);
+  if (kind === 4 && v === "0.0.0.0") bad(why);
+  if (kind === 6) {
+    let h = "";
+    try {
+      h = new URL(`http://[${v.split("%")[0]}]`).hostname;
+    } catch {
+      bad(why);
+    }
+    if (h === "[::]" || h === "[::ffff:0:0]") bad(why);
+  }
+  if (kind === 0 && (/^[0-9.]+$/.test(v) || /^0x/i.test(v))) bad(why);
+  return v;
+}
 function normalizeConfig(raw) {
   if (!isObj(raw)) bad("object \u3067\u306A\u3044");
   const dataDir = absPath(raw.dataDir, "dataDir");
@@ -294,7 +313,7 @@ function normalizeConfig(raw) {
   const u = isObj(raw.upload) ? raw.upload : {};
   const listen = isObj(u.listen) ? u.listen : {};
   const upload = {
-    host: typeof listen.host === "string" ? listen.host : "127.0.0.1",
+    host: listenHost(listen.host),
     port: Number.isSafeInteger(listen.port) && listen.port >= 0 ? listen.port : 0,
     publicBase: typeof u.publicBase === "string" ? u.publicBase.replace(/\/+$/, "") : null,
     tls: isObj(u.tls) ? { certFile: absPath(u.tls.certFile, "upload.tls.certFile"), keyFile: absPath(u.tls.keyFile, "upload.tls.keyFile") } : null,
@@ -1579,7 +1598,7 @@ function createExecutors({ config, tool = codesign_exports, platform = process.p
 
 // service/src/worker.ts
 import fs14 from "node:fs";
-import net2 from "node:net";
+import net3 from "node:net";
 
 // service/src/app.ts
 import fs13 from "node:fs";
@@ -2146,7 +2165,7 @@ async function startReceiver({ config, store, now = () => /* @__PURE__ */ new Da
 
 // service/src/server.ts
 import fs12 from "node:fs";
-import net from "node:net";
+import net2 from "node:net";
 var MAX_REQUEST = 64 * 1024;
 var TIMEOUT_MS = 1e4;
 function serve(conn, principal, handle) {
@@ -2207,7 +2226,7 @@ async function listenSockets(sockets, handle, { activation = null, onActivity = 
           if (!e || e.code !== "ENOENT") throw e;
         }
       }
-      const server = net.createServer((c) => {
+      const server = net2.createServer((c) => {
         inflight++;
         onActivity();
         c.once("close", () => {
@@ -2433,7 +2452,7 @@ function refuse(fds, held = /* @__PURE__ */ new Map()) {
         servers.push(sv);
         continue;
       }
-      sv = net2.createServer(onConn);
+      sv = net3.createServer(onConn);
       sv.on("error", () => {
       });
       try {
