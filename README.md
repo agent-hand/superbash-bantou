@@ -1,8 +1,10 @@
 # superbash-bantou
 
-[superbash](https://github.com/agent-hand/superbash) の toolset（0.9.0）。mac でしか出来ない build（Tauri）と codesign の署名（`macbuild` の下に `info`・`tauri`・`sign`・`upload`・`release`）、npm の package の公開と GitHub・Gitea の repo・release の作成（`npm`・`github`・`gitea` の下のサブコマンド）を、MCP の道具 `superbash-command` の command として出す。
+[superbash](https://github.com/agent-hand/superbash) の toolset（0.10.0-rc.1）。mac でしか出来ない build（Tauri）と codesign の署名（`macbuild` の下に `info`・`tauri`・`sign`・`upload`・`release`）、npm の package の公開と GitHub・Gitea の repo・release の作成（`npm`・`github`・`gitea` の下のサブコマンド）を、MCP の道具 `superbash-command` の command として出す。
 
 **使える superbash の版: 0.2.0 以上。** 0.3.0 以降の manifest は入れ子のサブコマンド（superbash 0.2.0 で対応）で書いてあり、0.1.x は読めない（群に `spec` が無いので「形が不正」で止まるか、`subcommands` を黙って捨てる）。呼ぶ名前は `macbuild info` のように空白で区切った並び。
+
+0.10.0-rc.1 は、リリースサービスを、署名の要求が来た時だけ launchd が起動する worker にする候補版（プレリリース）。管理設定の `activation`（`mode: "launchd"`・`idleGraceSeconds`）がある時、worker は launchd が待ち受ける socket を起動元 `release-activate` から受け取り、仕事が無い状態が続けば自分で終わる。`activation` が無い設定は 0.9.0 と同じ動作のまま。tool `release` の入口は、worker の起動を待つ再試行を持つ。command の名前・引数・出力・終了 code は変えていない。契約は `docs/on-demand-signing.md`。system domain・署名専用の user での実機の受入は、この版の時点で未了。
 
 0.9.0 は、リリースサービスが証明書で署名する時に、署名専用の file 型 keychain を使うようにした版。管理設定の `signing`（keychain・secret の file・解錠 helper・専用の HOME）と、製品ごとの証明書の指紋（`certSha1`・`certSha256`）で identity を 1 件に決め、job の間だけ helper で解錠し、終われば施錠する。署名した leaf の証明書は SHA-256 で照合する。keychain を作る管理用の command は `service/keychain/release-keychain-setup`。入口の command の名前・引数・出力・終了 code は 0.8.0 と同じ。ad-hoc の経路は変えていない。運用は `docs/release-service-ops.md` の 4 章。
 
