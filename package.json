@@ -9,6 +9,7 @@
   },
   "files": [
     ".manifest/",
+    ".superbash.json",
     "tools/",
     "service/dist/",
     "service/activation/release-activate.c",
