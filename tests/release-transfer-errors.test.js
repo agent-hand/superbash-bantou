@@ -449,3 +449,18 @@ test('GET: 応答を受け取る前に client が切断（照合の途中を含�
     assertNoSecrets(store, d.download.url, d2.download.url);
   }, { artifact: big });
 });
+
+test('GET: 0 byte の成果物も、応答の終了まで渡した時だけ download-served（空の body、1 回限り）', async () => {
+  await withParts(async (ctx) => {
+    const { receiver, store } = ctx;
+    const { d } = await readyDownload(ctx);
+    const got = await get(receiver.port, pathOf(d.download.url));
+    assert.equal(got.status, 200);
+    assert.equal(got.body.length, 0);
+    await until(() => store.auditRows().some((a) => a.op === 'download-served' && a.subject === d.download_id));
+    await idle(receiver);
+    assert.equal(store.auditRows().some((a) => a.op === 'download-aborted'), false);
+    assert.equal((await get(receiver.port, pathOf(d.download.url))).status, 409);
+    assert.deepEqual(receiver.activity(), { inflight: 0, leaseUntil: null });
+  }, { artifact: Buffer.alloc(0) });
+});

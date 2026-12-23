@@ -61,16 +61,20 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
     store.audit(u.principal, 'upload-rejected', u.id, { reason: 'interrupted' });
   }
 
-  /** 読み出した物を応答へ書き、接続へ書き終えた byte 数を返す（投げない）。応答が閉じた・読み出しが失敗した時は、そこまでの数。読み出しの stream は閉じる。 */
+  /** 読み出した物を応答へ書き、接続へ書き終えた byte 数（flushed）と、応答の終了まで書き終えたか（ended）を返す（投げない）。応答が閉じた・読み出しが失敗した時は、そこまでの数。読み出しの stream は閉じる。 */
   function sendAll(rs, res) {
     return new Promise((resolve) => {
       let flushed = 0;
+      let ended = false;
       let done = false;
+      const resume = () => rs.resume();
       const finish = () => {
         if (done) return;
         done = true;
+        res.removeListener('close', finish);
+        res.removeListener('drain', resume);
         rs.destroy();
-        resolve(flushed);
+        resolve({ flushed, ended });
       };
       // 照合の間に相手が切れていた時は close がもう来ないので、待たずに終える。
       if (res.destroyed) return finish();
@@ -81,12 +85,17 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
           if (e) finish();
           else flushed += chunk.length;
         });
-        if (!more) {
+        if (!more && !done) {
           rs.pause();
-          res.once('drain', () => rs.resume());
+          res.once('drain', resume);
         }
       });
-      rs.on('end', () => res.end(finish));
+      rs.on('end', () =>
+        res.end(() => {
+          ended = true;
+          finish();
+        }),
+      );
     });
   }
 
@@ -124,8 +133,9 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
       handed = true;
       // 受け渡しの成否は、全量を接続へ書き終えたかどうかで決める。全量を受け取った client が、こちらの応答の終了より先に
       // 接続を閉じる事がある（Content-Length と Connection: close）。その時も渡し終えているので served。
-      const flushed = await sendAll(fs.createReadStream(file, { fd, start: 0 }), res);
-      if (flushed === st.size) {
+      // 0 byte の物は書き終えた数では区別できないので、応答の終了まで届いた時だけ served。
+      const sent = await sendAll(fs.createReadStream(file, { fd, start: 0 }), res);
+      if (sent.ended || (st.size > 0 && sent.flushed === st.size)) {
         store.audit(dl.principal, 'download-served', dl.id, { job_id: job.id, name: art.name, bytes: st.size });
       } else {
         // 途中で切れた物は使用済みのまま。取り直すには token を発行し直す。
