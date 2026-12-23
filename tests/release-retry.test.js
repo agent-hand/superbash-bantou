@@ -204,3 +204,18 @@ test('再試行: socket が無い間に同時に呼んだ葉は、出来た後�
     assert.equal(svc.count(), before + 3);
   });
 });
+
+test('再試行: 待ち時間の設定が範囲外・形の違う時は既定の時間で待つ（短い値として扱わない）', async () => {
+  await withDir(async ({ home, sock, serve }) => {
+    const bad = ['0', '50', '99', '-1', '1e3', 'abc', '120001', '1234567'];
+    const runs = bad.map((v) => run(cleanEnv(home, { RELEASE_SERVICE_SOCKET: sock, RELEASE_SERVICE_WAIT_MS: v })));
+    await new Promise((r) => setTimeout(r, 700));
+    const svc = await serve(() => OK);
+    const rs = await Promise.all(runs);
+    rs.forEach((r, i) => {
+      assert.equal(r.status, 0, `${bad[i]}: ${r.stderr}`);
+      assert.deepEqual(r.json, OK);
+    });
+    assert.equal(svc.seen.length, bad.length);
+  });
+});

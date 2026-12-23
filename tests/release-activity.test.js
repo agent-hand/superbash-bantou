@@ -193,3 +193,11 @@ test('activity: 受け渡し口を閉じた後は、有効な受付が残って�
     assert.deepEqual(receiver.activity(), { inflight: 0, leaseUntil: null });
   });
 });
+
+test('activity: 受け渡し口を 2 回閉じても投げず、どちらも終わる', async () => {
+  await withParts(async ({ receiver }) => {
+    await receiver.close();
+    await receiver.close();
+    assert.deepEqual(receiver.activity(), { inflight: 0, leaseUntil: null });
+  });
+});

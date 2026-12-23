@@ -54,6 +54,8 @@ activity(): { inflight: number; leaseUntil: string | null }
 - `leaseUntil`: 状態が `pending` で期限前の upload・download のうち、最も遅い `expires_at`（`stamp()` と同じ形の文字列）。無ければ `null`。消費（確定・取得）・拒否・取消・期限切れで lease は外れる。期限を過ぎた物は数えない（sweep を待たない）。
 - 台帳の読み出しは既存の `store.uploadsIn`・`store.downloadsIn` で足りる想定。`store.ts` に足す物が要るなら SB-C が #24 で SB-B へ依頼する。
 - token・URL・socket の path・鍵の場所は、activity にも log にも載せない。
+- 無通信のまま開いている HTTP の接続は 120 秒で切る（`service/src/receiver.ts` の `SOCKET_IDLE_MS`）。止まった送受信が `inflight` に残って worker を生かし続けないため。受信の途中なら upload は `rejected`、送信の途中なら `download-aborted` になり、取り直しは再発行。
+- `close()` は 2 回呼んでも投げない。閉じた後の `activity()` は `{ inflight: 0, leaseUntil: null }`。
 
 SB-B の側:
 
@@ -67,6 +69,8 @@ SB-B の側:
 - 葉は今までどおり socket へ 1 回たずねる。worker の起動を待つ間は応答が遅れるだけで、要求・応答の形は同じ。
 - 再試行は上限つき: 接続できない（`ENOENT`・`ECONNREFUSED`）・応答の 1 行より前に切れた時だけ、全体の制限時間の中でやり直す。応答を 1 行受けたら、拒否でもやり直さない。制限時間を過ぎたら今までどおり `service-unavailable`（終了 4）。
 - やり直しで二重にならない事: `submit` は同じ（製品・版・mode・入力）で同じ `job_id` を返す。`prepare-*` をやり直して余った lease は、期限で自然に外れる。
+- 全体の制限時間は既定 30 秒。入口の起動設定 `RELEASE_SERVICE_WAIT_MS`（ms、100〜120000 の整数）でだけ変えられ、MCP の引数からは変えられない。無い・形が違う・範囲外の時は既定。
+- socket の場所に socket でない物が在る時（設定の誤り）は、`ECONNREFUSED` でもやり直さずに終了 4（linux は通常の file への接続に `ECONNREFUSED` を返す）。
 - `--allow-cmd` 無しの既存の入口・`release` を出していない入口の動作は変えない。
 
 ## 5. 安全の境界
