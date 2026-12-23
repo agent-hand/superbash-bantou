@@ -61,6 +61,32 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
     store.audit(u.principal, 'upload-rejected', u.id, { reason: 'interrupted' });
   }
 
+  /** 読み出した物を応答へ書き、接続へ書き終えた byte 数を返す（投げない）。応答が閉じた・読み出しが失敗した時は、そこまでの数。読み出しの stream は閉じる。 */
+  function sendAll(rs, res) {
+    return new Promise((resolve) => {
+      let flushed = 0;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        rs.destroy();
+        resolve(flushed);
+      };
+      res.once('close', finish);
+      rs.on('error', finish);
+      rs.on('data', (chunk) => {
+        const more = res.write(chunk, (e) => {
+          if (!e) flushed += chunk.length;
+        });
+        if (!more) {
+          rs.pause();
+          res.once('drain', () => rs.resume());
+        }
+      });
+      rs.on('end', () => res.end(finish));
+    });
+  }
+
   /** 署名済み成果物の取得。未使用・期限内の token で 1 回だけ。succeeded のジョブの、台帳にある名前の物だけを返す。 */
   async function serveDownload(req, res, token, send) {
     if (req.method !== 'GET') return send(405);
@@ -93,10 +119,12 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
       if (!store.claimDownload(dl.id, stamp(now()))) return send(409);
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': st.size, 'X-Content-Sha256': art.sha256, Connection: 'close' });
       handed = true;
-      try {
-        await pipeline(fs.createReadStream(file, { fd, start: 0 }), res);
+      // 受け渡しの成否は、全量を接続へ書き終えたかどうかで決める。全量を受け取った client が、こちらの応答の終了より先に
+      // 接続を閉じる事がある（Content-Length と Connection: close）。その時も渡し終えているので served。
+      const flushed = await sendAll(fs.createReadStream(file, { fd, start: 0 }), res);
+      if (flushed === st.size) {
         store.audit(dl.principal, 'download-served', dl.id, { job_id: job.id, name: art.name, bytes: st.size });
-      } catch {
+      } else {
         // 途中で切れた物は使用済みのまま。取り直すには token を発行し直す。
         store.audit(dl.principal, 'download-aborted', dl.id, { job_id: job.id, name: art.name });
         res.destroy();
