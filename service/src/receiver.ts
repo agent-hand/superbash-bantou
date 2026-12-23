@@ -46,7 +46,10 @@ function sha256Fd(file, fd) {
   });
 }
 
-export async function startReceiver({ config, store, now = () => new Date() }) {
+// 無通信のまま開いている接続を切るまでの時間。止まった送受信が worker を生かし続けないようにする。
+const SOCKET_IDLE_MS = 120_000;
+
+export async function startReceiver({ config, store, now = () => new Date(), socketIdleMs = SOCKET_IDLE_MS }) {
   const incoming = path.join(config.dataDir, 'incoming');
   const kept = path.join(config.dataDir, 'uploads');
   fs.rmSync(incoming, { recursive: true, force: true });
@@ -56,6 +59,44 @@ export async function startReceiver({ config, store, now = () => new Date() }) {
   for (const u of store.uploadsIn('receiving')) {
     store.setUploadState(u.id, 'rejected');
     store.audit(u.principal, 'upload-rejected', u.id, { reason: 'interrupted' });
+  }
+
+  /** 読み出した物を応答へ書き、接続へ書き終えた byte 数（flushed）と、応答の終了まで書き終えたか（ended）を返す（投げない）。応答が閉じた・読み出しが失敗した時は、そこまでの数。読み出しの stream は閉じる。 */
+  function sendAll(rs, res) {
+    return new Promise((resolve) => {
+      let flushed = 0;
+      let ended = false;
+      let done = false;
+      const resume = () => rs.resume();
+      const finish = () => {
+        if (done) return;
+        done = true;
+        res.removeListener('close', finish);
+        res.removeListener('drain', resume);
+        rs.destroy();
+        resolve({ flushed, ended });
+      };
+      // 照合の間に相手が切れていた時は close がもう来ないので、待たずに終える。
+      if (res.destroyed) return finish();
+      res.once('close', finish);
+      rs.on('error', finish);
+      rs.on('data', (chunk) => {
+        const more = res.write(chunk, (e) => {
+          if (e) finish();
+          else flushed += chunk.length;
+        });
+        if (!more && !done) {
+          rs.pause();
+          res.once('drain', resume);
+        }
+      });
+      rs.on('end', () =>
+        res.end((e) => {
+          if (!e) ended = true;
+          finish();
+        }),
+      );
+    });
   }
 
   /** 署名済み成果物の取得。未使用・期限内の token で 1 回だけ。succeeded のジョブの、台帳にある名前の物だけを返す。 */
@@ -90,10 +131,13 @@ export async function startReceiver({ config, store, now = () => new Date() }) {
       if (!store.claimDownload(dl.id, stamp(now()))) return send(409);
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': st.size, 'X-Content-Sha256': art.sha256, Connection: 'close' });
       handed = true;
-      try {
-        await pipeline(fs.createReadStream(file, { fd, start: 0 }), res);
+      // 受け渡しの成否は、全量を接続へ書き終えたかどうかで決める。全量を受け取った client が、こちらの応答の終了より先に
+      // 接続を閉じる事がある（Content-Length と Connection: close）。その時も渡し終えているので served。
+      // 0 byte の物は書き終えた数では区別できないので、応答の終了まで届いた時だけ served。
+      const sent = await sendAll(fs.createReadStream(file, { fd, start: 0 }), res);
+      if (st.size === 0 ? sent.ended : sent.flushed === st.size) {
         store.audit(dl.principal, 'download-served', dl.id, { job_id: job.id, name: art.name, bytes: st.size });
-      } catch {
+      } else {
         // 途中で切れた物は使用済みのまま。取り直すには token を発行し直す。
         store.audit(dl.principal, 'download-aborted', dl.id, { job_id: job.id, name: art.name });
         res.destroy();
@@ -162,13 +206,22 @@ export async function startReceiver({ config, store, now = () => new Date() }) {
     send(201);
   }
 
+  // 受信・送信の途中の要求の数。処理が終わり、かつ応答が閉じた時に 1 つ減らす。
+  let inflight = 0;
+  let closed = false;
   const listener = (req, res) => {
+    inflight++;
+    let waiting = 2;
+    const release = () => {
+      if (--waiting === 0) inflight--;
+    };
+    res.once('close', release);
     handler(req, res).catch(() => {
       if (!res.headersSent && !res.destroyed) {
         res.writeHead(500, { Connection: 'close' });
         res.end();
       }
-    });
+    }).finally(release);
   };
   const tls = config.upload.tls;
   const server = tls ? https.createServer({ cert: fs.readFileSync(tls.certFile), key: fs.readFileSync(tls.keyFile) }, listener) : http.createServer(listener);
@@ -176,6 +229,8 @@ export async function startReceiver({ config, store, now = () => new Date() }) {
     server.once('error', reject);
     server.listen(config.upload.port, config.upload.host, resolve);
   });
+  // 'timeout' を聞く物が無いので、無通信の接続は node が閉じる（受信の途中なら rejected、送信の途中なら aborted になる）。
+  server.setTimeout(socketIdleMs);
   const timer = setInterval(() => {
     try {
       sweepUploads({ config, store, now });
@@ -188,7 +243,24 @@ export async function startReceiver({ config, store, now = () => new Date() }) {
 
   return {
     port: server.address().port,
+    /**
+     * worker の生存の理由（docs/on-demand-signing.md 3 章）。
+     * inflight: 受信・送信の途中の HTTP の要求の数。
+     * leaseUntil: pending で期限前の upload・download のうち、最も遅い expires_at。無ければ null。
+     * 期限を過ぎた物は sweep を待たずに数えない。token・URL は載せない。
+     */
+    activity() {
+      // 閉じた後は生存の理由にならない（台帳が先に閉じていても投げない）。
+      if (closed) return { inflight: 0, leaseUntil: null };
+      const t = stamp(now());
+      let leaseUntil = null;
+      for (const r of [...store.uploadsIn('pending'), ...store.downloadsIn('pending')]) {
+        if (r.expires_at > t && (leaseUntil === null || r.expires_at > leaseUntil)) leaseUntil = r.expires_at;
+      }
+      return { inflight, leaseUntil };
+    },
     close() {
+      closed = true;
       clearInterval(timer);
       server.closeAllConnections();
       return new Promise((resolve) => server.close(() => resolve()));
