@@ -2,7 +2,30 @@
 
 契約 7 章で SB-D が書いてよい所は `ops/` なので、引継ぎはこの file に置く（`docs/` は SB-A の持ち物。`docs/handoff-macbuild-sign-release.md` へは書いていない）。
 
-## 2026-12-23 21:30 JST: 配備対象待ちで中断（最新）
+## 2026-12-23 21:27 JST: 委任の成果の照合を追加、配備対象待ちで中断（最新）
+
+状態は下の 21:30 の節と同じ（正式配備・切替・別 Mac からの実測は未着手）。この節は 21:30 の「未検証」のうち解消した分と、契約の訂正だけを書く。mac200 には触れていない（手元と GitHub の読み取りだけ）。
+
+### 確認できた事実
+- #22 のコメントは 3 件のまま（自分の投稿が最後）。サム・SB-A の回答は未着。
+- 配備対象は未着: remote に tag なし、GitHub Release なし、`npm view superbash-bantou` は E404。
+- 契約の訂正（SB-A、commit edce6fb）: worker の entry は `service/dist/main.mjs` ではなく `service/dist/release-service.mjs`（`service/src/main.ts` の build の結果）。#22 の自分のコメントの launchd 変更案に書いた `main.mjs` は誤りで、訂正を #22 へ投稿した。`origin/feat/r10-on-demand`（a00aead まで）をこの branch へ merge した。
+
+### テスト・検証（手元の Mac）
+- `SBD_TMP=<tmp> node --test ops/sb-d/test/evidence.test.mjs`: 17 件 pass、fail 0。`node --test ops/sb-d/test/`（dir 指定）は fail するので、file を指定して実行する。
+- `evidence.mjs append` の秘匿: URL の path の token・query の token・`Authorization` の値・環境変数の値・鍵の path を含む記録を追記し、jsonl にどれも残らない事を確認（各 0 件）。`render --public` には IP・host 名も出ない。`status:"pass"` の記録は rc=2 で拒否、JSON でない入力は rc=2、どちらも追記なし。
+- `checklist.json`: step 37 件（必須 35、任意 2: `3-rollback-run`・`4-existing-product`）。`build-checklist.mjs` で作り直しても `checklist.md` に差分なし。
+- `inventory.md` の 4・6・7 章: sha16 の 18 個、byte 数の 21 個、控え・鍵・script の名前 25 個が、生 log（`inventory-20261223-2112.log`）に在る事を機械的に確認。秘密の中身（PRIVATE KEY、password の値）は log・md とも 0 件。
+
+### なお未検証
+- `inventory.md` の値が「正しい行に対応しているか」は機械照合の範囲外（値が log に在る事だけ確認）。4 章の時系列のうち日付と分だけの記述、【推測】と書かれた項目。
+- `checklist.md` の各 step の本文の妥当性（項目の一覧と禁止事項の記載だけ確認）。
+- 21:30 の節の残り（`isolate-fetch.sh --start` の成功経路、mac200 での `snapshot.sh take`、2・3・4 の全部）。
+
+### 再開の手順
+21:30 の節の「再開の手順」と同じ。launchd の変更案の entry 名は `release-service.mjs` を使う。
+
+## 2026-12-23 21:30 JST: 配備対象待ちで中断（旧。「未検証」の一部と entry 名は上の節が新しい）
 
 状態: 1（棚卸し）と 2・3 の準備（隔離検証の script・復旧準備の script・4.1 の fixture と証跡整形）まで。正式配備・切替・別 Mac からの実測は未着手。mac200 で行ったのは読み取りだけ（plist・process・待受・台帳の SELECT・sha256）。launchd・process・設定・npx cache・鍵には触れていない。
 
