@@ -13,7 +13,7 @@
 
 ### 状態
 - 作業・検証の内容は下の 21:51 以前の節のとおりで、追加の変更は無い。
-- 証跡（22 時台に追加）: `ops/sb-d/evidence/` に、生 log 全 15 件の sha256 の一覧（`RAW-MANIFEST.tsv`）と、手元の Mac で採った log 10 件の伏せた写しを置いた。mac200 の読み取り結果（`inventory-*.log`・`snapshot-plan-*.log`）は public の repo に置かず、正本は作業ディレクトリの `.scratch/sb-d/evidence/` に在る。
+- 証跡（22 時台に追加）: `ops/sb-d/evidence/` に、生 log 全 15 件の sha256 の一覧（`RAW-MANIFEST.tsv`）と、手元の Mac で採った log 9 件の伏せた写しを置いた。mac200 の読み取り結果（`inventory-*.log`・`snapshot-plan-*.log`）は public の repo に置かず、正本は作業ディレクトリの `.scratch/sb-d/evidence/` に在る。
 - 未実施は 21:51 の節の「この試験が示さない事」と同じ（mac200 での `snapshot.sh take`、`isolate-worker.sh` の `up`〜`down`、worker の起動・idle 終了・旧 job 保持・rollback、切替と rollback の script、本番切替、別 Mac からの実測）。
 
 ### 再開の条件と手順
