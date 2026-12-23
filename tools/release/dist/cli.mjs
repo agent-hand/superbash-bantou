@@ -493,6 +493,7 @@ var help = defineCommand({
 });
 
 // tools/release/src/lib/client.ts
+import fs2 from "node:fs";
 import net from "node:net";
 import path2 from "node:path";
 var SOCKET_ENV = "RELEASE_SERVICE_SOCKET";
@@ -505,6 +506,13 @@ var MAX_REPLY = 1024 * 1024;
 var BACKOFF_MS = [50, 100, 200, 400, 800, 1e3];
 var SHORT_BUDGET_MS = 1e3;
 var RETRY_CODES = /* @__PURE__ */ new Set(["ENOENT", "ECONNREFUSED", "ECONNRESET", "EPIPE"]);
+function notSocket(socketPath) {
+  try {
+    return !fs2.statSync(socketPath).isSocket();
+  } catch {
+    return false;
+  }
+}
 function unavailable(reason) {
   return { ok: false, error_code: "service-unavailable", error: reason };
 }
@@ -534,7 +542,7 @@ function exchange(socketPath, request, timeoutMs) {
       fn(v);
     };
     const timer = setTimeout(() => finish(reject, failure("\u5FDC\u7B54\u304C\u6642\u9593\u5185\u306B\u7121\u3044", false, true)), timeoutMs);
-    socket.on("error", (e) => finish(reject, failure(`\u5E38\u99D0\u30B5\u30FC\u30D3\u30B9\u306B\u63A5\u7D9A\u3067\u304D\u306A\u3044\uFF08${e?.code || "error"}\uFF09`, RETRY_CODES.has(e?.code))));
+    socket.on("error", (e) => finish(reject, failure(`\u5E38\u99D0\u30B5\u30FC\u30D3\u30B9\u306B\u63A5\u7D9A\u3067\u304D\u306A\u3044\uFF08${e?.code || "error"}\uFF09`, RETRY_CODES.has(e?.code) && !(e?.code === "ECONNREFUSED" && notSocket(socketPath)))));
     socket.on("connect", () => socket.write(JSON.stringify(request) + "\n"));
     socket.on("data", (c) => {
       size += c.length;

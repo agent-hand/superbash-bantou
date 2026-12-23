@@ -3,6 +3,7 @@
 // worker の起動を待つ間・終わりかけの worker に当たった時は、全体の制限時間の中でやり直す（docs/on-demand-signing.md 4 章）。
 // やり直すのは、接続できない時と、応答の 1 行より前に切れた時だけ。応答を 1 行受けたら、拒否でもやり直さない。
 
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 
@@ -23,6 +24,15 @@ const BACKOFF_MS = [50, 100, 200, 400, 800, 1000];
 const SHORT_BUDGET_MS = 1000;
 // 接続できない・途中で切れた、の code。これ以外（EACCES・ENOTSOCK など）は設定の誤りなので、やり直さない。
 const RETRY_CODES = new Set(['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE']);
+
+// socket の場所に socket でない物が在る時は設定の誤り。macOS は ENOTSOCK だが、linux は ECONNREFUSED を返すので、code だけでは分けられない。
+function notSocket(socketPath: string): boolean {
+  try {
+    return !fs.statSync(socketPath).isSocket();
+  } catch {
+    return false;
+  }
+}
 
 function unavailable(reason: string) {
   return { ok: false, error_code: 'service-unavailable', error: reason };
@@ -58,7 +68,7 @@ function exchange(socketPath: string, request: unknown, timeoutMs: number): Prom
     };
     // 1 回の試行の上限は、全体の残り時間（無通信ではなく、試行の全体に掛ける）。
     const timer = setTimeout(() => finish(reject, failure('応答が時間内に無い', false, true)), timeoutMs);
-    socket.on('error', (e: any) => finish(reject, failure(`常駐サービスに接続できない（${e?.code || 'error'}）`, RETRY_CODES.has(e?.code))));
+    socket.on('error', (e: any) => finish(reject, failure(`常駐サービスに接続できない（${e?.code || 'error'}）`, RETRY_CODES.has(e?.code) && !(e?.code === 'ECONNREFUSED' && notSocket(socketPath)))));
     socket.on('connect', () => socket.write(JSON.stringify(request) + '\n'));
     socket.on('data', (c: Buffer) => {
       size += c.length;
