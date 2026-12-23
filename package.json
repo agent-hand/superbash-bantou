@@ -11,6 +11,7 @@
     ".manifest/",
     "tools/",
     "service/dist/",
+    "service/activation/release-activate.c",
     "service/keychain/"
   ],
   "engines": {

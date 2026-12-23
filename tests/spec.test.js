@@ -16,12 +16,13 @@ const macbuildTops = manifest.commands.filter((c) => c.tool === 'macbuild');
 const macbuildLeaves = leaves(manifest, 'macbuild');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
-test('package.json は toolset の形（bin を並べない・files は .manifest/ と tools/ と、常駐サービスの service/dist/）', () => {
+test('package.json は toolset の形（bin を並べない・files は .manifest/ と tools/ と、署名 worker の service/dist/・起動元の source・keychain の道具）', () => {
   assert.equal(pkg.name, 'superbash-bantou');
   assert.equal(pkg.version, '0.9.0');
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.repository.url, 'git+https://github.com/agent-hand/superbash-bantou.git');
-  assert.deepEqual(pkg.files, ['.manifest/', 'tools/', 'service/dist/', 'service/keychain/']);
+  // 起動元は source だけを配る（binary は入れない。契約 docs/on-demand-signing.md 6 章）
+  assert.deepEqual(pkg.files, ['.manifest/', 'tools/', 'service/dist/', 'service/activation/release-activate.c', 'service/keychain/']);
   assert.equal(pkg.bin, undefined);
 });
 

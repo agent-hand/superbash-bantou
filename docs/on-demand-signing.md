@@ -23,7 +23,10 @@
 第一候補は launchd の socket activation。実機で権限分離を保ったまま実証できなければ、別の方式へ進まず #24 / #21 で Sam へ停止報告する（sudo・shell・許可の緩和で補わない）。
 
 - **待ち受け**: 管理設定の `sockets[]` と同じ path・mode の Unix socket を、launchd（system domain の LaunchDaemon）が待ち受ける。worker が居ない間も socket は在り、入口の `connect` は通る。最初の接続で launchd が worker を起動する。`RunAtLoad`・`KeepAlive` は付けない。
-- **worker の process**: 署名専用の user（`UserName`）で動く。`ProgramArguments` は固定で、root の持ち物の配置先にある node と `service/dist/release-service.mjs`（`service/src/main.ts` の build の結果）の絶対 path だけ。環境変数は `RELEASE_SERVICE_CONFIG` だけ。署名専用の user に npx・npm の取得・要求から来た引数や path・shell を渡さない。
+- **worker の process**: 署名専用の user（`UserName`）で動く。`ProgramArguments` は固定で、root の持ち物の配置先にある 3 つの絶対 path だけ: 起動元 `release-activate`、node、`service/dist/release-service.mjs`（`service/src/main.ts` の build の結果）の順。plist に書く環境変数は `RELEASE_SERVICE_CONFIG` だけ。
+  - 起動元（`service/activation/release-activate.c`）が要る理由: node は launchd の待ち受けている socket を直接受け取れない。起動元は plist の `Sockets` の名前 `release`（1 つ。中に `sockets[]` の socket を並べる）を受け取り、fd のまま次の program へ渡して exec で入れ替わる。setuid しない。鍵・管理設定・台帳を読まない。要求の側からは何も受け取らない。実行する物は symlink でない通常の file で、持ち主が root か自分、group・other が書けない物だけ。
+  - `RELEASE_SERVICE_LISTEN_FDS`（1 行に `fd:path`）は起動元だけが付ける。plist にも管理設定にも書かない。worker はこれを管理設定の場所と同じ信頼の範囲の物として読み、`sockets[]` と過不足なく合わなければ起動を失敗にする。
+  - `RELEASE_SERVICE_IDLE_GRACE_MS`（idle の猶予の上書き、100〜3600000 ms）は検証用。本番の plist には書かない。配備の点検で、実 process の環境変数名に無い事を確かめる。署名専用の user に npx・npm の取得・要求から来た引数や path・shell を渡さない。
 - **管理設定の追加（省ける。追加は SB-B が `service/src/config.ts` に入れる）**: `activation: { "mode": "launchd", "idleGraceSeconds": <正の整数> }`。無い時は今の動作（自分で socket を作って待ち受け、終わらない）のまま。既存の config はそのまま読める。
 - **主体の対応**: activation の時、worker は受け取った待ち受けの fd を `sockets[]` の path と照合し、その socket の `principal` として扱う。照合できない fd・足りない path・主体の無い socket は、黙って通さず起動を失敗にする（終了 4、理由を stderr に 1 行）。activation の時、worker は socket を unlink・chmod しない（launchd の物）。
 - **唯一性**: worker は同時に 1 つ。launchd の job が 1 つである事に加え、`dataDir` の排他で二重起動を拒否する。同時に届いた要求は同じ worker が受ける。署名機の上の job は今までどおり直列。
@@ -82,6 +85,7 @@ SB-B の側:
 - `package.json` の `version`・`.manifest/toolconfig.json`・`tools/*/dist`・`service/dist`・build を触るのは SB-A だけ。SB-B・SB-C の PR に dist と版の変更を入れない（統合の時に SB-A が build し直し、dist の再現を確かめる）。
 - SB-A は統合の後、固定 ref（commit の完全な ID と tag）と package の integrity（tarball の SHA-256・SHA-512）を #22 へ渡す。SB-D は fresh な npm cache で正規の経路から取得し、その値と照合する。手元の tgz での同版の置き換えで完了扱いにしない。
 - worker の配置先（root の持ち物）へ置く `service/dist` は、同じ固定版の package から取り出した物で、照合してから置く。
+- 起動元は source（`service/activation/release-activate.c`）を package の `files` に入れて配る。binary は package に入れない。署名機の管理者が、同じ固定版の package から取り出した source を `cc -O2 -Wall -Wextra -o release-activate release-activate.c` で build し、root:wheel・755 で worker の配置先へ置く。source と置いた binary の SHA-256 を配備の証跡に残す。署名専用の user は build しない・書けない。
 - 正式配備の完了は、SB-D の別の Mac からの実測（未登録の CLI と JAI TUI の実物）だけで決める。
 
 ## 7. 担当の境界と受け渡し
@@ -96,3 +100,7 @@ SB-B の側:
 - PR は `feat/r10-on-demand` 宛てに、担当ごとに独立して出す。本文に、実行した test と結果・実機で確かめた事・未検証を分けて書く。merge は SB-A だけが行う。
 - ほかの担当の file を変えたい時は、その担当の Issue で依頼する。契約（この文書）を変えたい時は #21。
 - 依存を待つだけになった担当は、成果を push し引継ぎを書いた上で閉じてよい。
+
+## 8. 変更の記録
+
+- 2026-12-23（SB-A、#21）: 統合の時に 2 章と 6 章を改めた。SB-B の実装（PR #29）との差 3 点の判断で、(1) `ProgramArguments` の先頭に起動元 `release-activate` を置く、(2) plist の環境変数は `RELEASE_SERVICE_CONFIG` だけのまま、`RELEASE_SERVICE_LISTEN_FDS` は起動元が付け、`RELEASE_SERVICE_IDLE_GRACE_MS` は検証用として残す、(3) 起動元は source を package で配り、署名機で管理者が build して root の持ち物として置く。system domain・署名専用の user での実機の実証は、この時点で未実施。

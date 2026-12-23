@@ -10,7 +10,9 @@
 #         入口 127.0.0.1:17398、受け渡し口 127.0.0.1:8447。入口の npm cache は $P/entry/npm-cache（空から。down で $P ごと消える）。
 # --tgz は、isolate-fetch.sh が正規の経路（git+https の commit 完全 ID）から取得して照合した pack。手元で作った tgz は使わない。
 # --with-ledger: 本番の台帳を読み取り専用で開き、sqlite の .backup で写す（旧 job の status の確認用。成果物の file は写さない）。
-# 未確定（SB-B の実装待ち）: Sockets の名前（ここでは主体の名前）、worker が受け取る fd と sockets[] の照合の仕方。
+# worker の起動（契約 2 章）: ProgramArguments は起動元 release-activate・node・release-service.mjs の 3 つ。Sockets の名前は release の 1 つで、中に sockets[] の socket を並べる。
+# 起動元は実行する物が symlink でなく、持ち主が root か自分である事を求める。Homebrew の node は symlink で持ち主も別の user なので、
+# node の実体の写しと、固定版の package の source から build した起動元を、root:wheel・755 で $P/libexec へ置く。
 # 本番の plist との違い: worker の環境変数は契約どおり RELEASE_SERVICE_CONFIG だけ。RunAtLoad・KeepAlive は付けない。
 # 試験用: SBD_PROD・SBD_ISO・SBD_STAGE・SBD_NOSUDO=1（手元の偽 root で render だけに使う）。
 set -u
@@ -92,7 +94,7 @@ EOF
   $S $NODE $out/iso-config.cjs $src $cfgout $P $UPORT $IDLE > $out/sockets.txt || { echo '設定を作れない'; return 1; }
   while read -r name spath smode; do
     [ -n "$name" ] || continue
-    socks+="<key>$name</key><dict><key>SockPathName</key><string>$spath</string><key>SockPathMode</key><integer>$smode</integer></dict>"
+    socks+="<dict><key>SockPathName</key><string>$spath</string><key>SockPathMode</key><integer>$smode</integer></dict>"
     [ "$name" = "$EPRIN" ] && esock=$spath
   done < $out/sockets.txt
   [ -n "$socks" ] && [ -n "$esock" ] || { echo "socket が無いか、入口の主体 $EPRIN の socket が無い"; return 1; }
@@ -107,8 +109,8 @@ EOF
 <key>EnvironmentVariables</key><dict><key>RELEASE_SERVICE_CONFIG</key><string>$P/etc/config.json</string></dict>
 <key>StandardOutPath</key><string>$P/log/service.out.log</string>
 <key>StandardErrorPath</key><string>$P/log/service.err.log</string>
-<key>ProgramArguments</key><array><string>$NODE</string><string>$P/pkg/package/service/dist/release-service.mjs</string></array>
-<key>Sockets</key><dict>$socks</dict>
+<key>ProgramArguments</key><array><string>$P/libexec/release-activate</string><string>$P/libexec/node</string><string>$P/pkg/package/service/dist/release-service.mjs</string></array>
+<key>Sockets</key><dict><key>release</key><array>$socks</array></dict>
 </dict></plist>
 EOF
   cat > $out/$ENT.plist <<EOF
@@ -152,6 +154,17 @@ up() {
   $S tar xzf $TGZ -C $P/pkg || return 1
   $S test -f $P/pkg/package/service/dist/release-service.mjs || { echo 'tgz に worker の entry が無い'; return 1; }
   $S chown -R root:wheel $P/pkg && $S chmod -R go+rX,go-w $P/pkg || return 1
+  # 起動元と node を root の持ち物として置く（署名専用の user は build しない・書けない）
+  local asrc=$P/pkg/package/service/activation/release-activate.c nreal
+  $S test -f $asrc || { echo 'tgz に起動元の source が無い'; return 1; }
+  nreal=$($NODE -p 'fs.realpathSync(process.execPath)') && [ -f "$nreal" ] || { echo 'node の実体が分からない'; return 1; }
+  rm -rf $STAGE/build && mkdir -p $STAGE/build && cc -O2 -Wall -Wextra -o $STAGE/build/release-activate $asrc || { echo '起動元を build できない'; return 1; }
+  $S mkdir -p $P/libexec && $S chown root:wheel $P/libexec && $S chmod 755 $P/libexec || return 1
+  $S install -o root -g wheel -m 755 $STAGE/build/release-activate $P/libexec/release-activate || return 1
+  $S install -o root -g wheel -m 755 $nreal $P/libexec/node || return 1
+  $P/libexec/node -v >/dev/null || { echo 'node の写しが動かない'; return 1; }
+  echo "activate_src_sha256=$(shasum -a 256 $asrc | cut -d' ' -f1) activate_bin_sha256=$(shasum -a 256 $P/libexec/release-activate | cut -d' ' -f1)"
+  echo "node_real=$nreal node_version=$($P/libexec/node -v) node_sha256=$(shasum -a 256 $P/libexec/node | cut -d' ' -f1)"
   $S chown -R $U:$U $P/data $P/etc $P/run $P/log $P/home || return 1
   $S chown ${EU}:staff $P/entry && $S chmod 700 $P/entry || return 1
   $S chown root:wheel $P && $S chmod 755 $P || return 1
