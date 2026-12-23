@@ -1,6 +1,26 @@
 # SB-B 引継ぎ（agent-hand/superbash#24）
 
-## 2026-12-23 22:40 追記: 実装・隔離実証・独立レビューまで（SB-B。最新。担当範囲は完了、統合は SB-A 待ち）
+## 2026-12-23 23:05 追記: PR #29 と CI の状況（SB-B。最新。担当範囲は完了、統合は SB-A 待ち）
+
+PR: https://github.com/agent-hand/superbash-bantou/pull/29 （`feat/r10-on-demand` 宛て、実装の commit は `9e50ee7`、OPEN）。#24 に引継ぎのコメントを投稿済み。
+
+### 確認できた事実
+
+- PR #29 の CI の linux は失敗（2 run とも）。止まった step は `npm run build` の後の `git diff --exit-code` で、差分は `service/dist/release-service.mjs` の 1 file だけ。`npm test` の step は走っていない（skipped）。dist の作り直しは契約 7 章で SB-A だけの作業なので、この PR には入れていない。
+- linux の test は docker（`node:22`、node v22.24.0、Linux aarch64）で `9e50ee7` を `npm ci`・`npm run build`・`node --test` して代わりに見た: tests 192・pass 140・fail 0・skipped 52。build で変わった file は `service/dist/release-service.mjs` だけ。worker の 13 件は pass 12・fail 0・skipped 1（skip は「ジョブの処理中は終わらず…」で、理由は署名が macOS だけ）。残留 process なし。下の節の「macOS 以外は skip の想定」は誤りで、linux でも cc があれば worker の test は走る。
+- 統合先 `feat/r10-on-demand` の `a5895ad` の CI は linux・macos とも success。
+
+### 未検証
+
+- PR #29 の CI の macos。約 25 分待っても queued のままで、結果を取れていない。
+- GitHub の runner（ubuntu-latest、x86_64）での linux の test。docker の aarch64 で見ただけ。
+
+### 残作業（SB-A へ。下の節の 3 点に加えて）
+
+- 統合の時に `npm run build` で `service/dist/release-service.mjs` を作り直す（linux の CI はそれで `git diff --exit-code` を通る見込み。未確認）。
+- macos の CI の結果を `gh pr checks 29 -R agent-hand/superbash-bantou` で確認する。
+
+## 2026-12-23 22:40 追記: 実装・隔離実証・独立レビューまで（SB-B。この節は 22:40 の時点。PR と CI の最新は上の節）
 
 対象: #24（親 #10）。worktree `.scratch/sb-b/wt`、branch `feat/sb-b-worker`、基点は統合先 `feat/r10-on-demand` の `a5895ad`。PR は `feat/r10-on-demand` 宛て（番号は #24 のコメントに書く）。merge は SB-A だけが行う。
 
