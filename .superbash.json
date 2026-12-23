@@ -1,0 +1,808 @@
+[
+  {
+    "version": "0.10.0-rc.1",
+    "description": "mac でしか出来ない build（Tauri）と codesign の署名の窓口（macbuild）と、公開操作（npm publish、GitHub・Gitea の repo と release の作成）の窓口（npm・github・gitea）。署名の identity・updater の鍵・公証の資格・各 service の token は host の設定と認証から読み、道具の引数にも出力にも出さない。ネットワークの宛先は設定に持たず、呼ぶ時の引数で受ける。",
+    "owner": {
+      "name": "superbash contributors"
+    },
+    "toolset": [
+      {
+        "name": "macbuild",
+        "entry": "dist/cli.mjs",
+        "module": "dist/main.mjs",
+        "sandbox": {
+          "write": [
+            "~",
+            "$TMPDIR"
+          ],
+          "network": true
+        },
+        "commands": [
+          {
+            "name": "macbuild",
+            "description": "mac でしか出来ない build（Tauri）と codesign の署名の窓口。署名の identity・updater の鍵・公証の資格は host の設定から読み、道具の引数にも出力にも出さない。",
+            "category": "build",
+            "version": "0.10.0-rc.1",
+            "subcommands": [
+              {
+                "name": "info",
+                "description": "この host で使える build の道具（xcodebuild・codesign・sccache・cargo・rustc・node・cargo-tauri）の有無と版、署名の設定が有るか無いか（値は出さない）、build の lock の状態を出す。",
+                "spec": {
+                  "usage": "macbuild info",
+                  "in": {
+                    "options": {},
+                    "positionals": []
+                  },
+                  "out": {
+                    "stdout": {
+                      "format": "json",
+                      "description": "{ host: { platform, arch, macos }, developerDir, tools: { <名前>: { available, version, path, note? } }, signing: { mode: adhoc|identity, identity: 有無, updaterKey: 有無, updaterKeyFound, updaterKeyPassword: 有無, updaterKeyPasswordSet, notarize: 有無, notarizeSet }, config: { file, found, sources: { <key>: env|file|default|unset }, warnings }, lock: { dir, held, pid?, startedAt?, project? }, logDir }。設定の誤りの時は { host, developerDir, tools, signing: null, config: { error } }"
+                    },
+                    "stderr": "設定の file の警告（未知の key を無視した時）",
+                    "exitCodes": {
+                      "0": "出せた",
+                      "2": "使い方の誤り",
+                      "4": "host の設定の誤り（stdout の config.error に理由。道具の有無は出す）"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "tauri",
+                "description": "指定の project の dir で Tauri の build（tauri build --ci）を行い、host の設定の identity で署名する（identity が無ければ ad-hoc）。identity の時だけ、host の設定が名前で指す環境変数から公証の資格（APPLE_ID・APPLE_PASSWORD・APPLE_TEAM_ID・APPLE_API_KEY・APPLE_API_ISSUER・APPLE_API_KEY_PATH・APPLE_PROVIDER_SHORT_NAME）を Tauri に渡す（親の環境の APPLE_* は渡さない）。同時に走る build は 1 本だけで、lock が取れなければ待たずに終わる（終了 code 3）。build のログは秘密を伏せて file に書き、その path と成果物の path（伏せる前の出力から拾う）・署名の確かめの結果を出す。長いので superbash の run_in_background で呼び、出力の file を後から読む。",
+                "spec": {
+                  "usage": "macbuild tauri [--target <triple>] [--bundles <list>] [--debug] [--target-dir <dir>] <project>",
+                  "in": {
+                    "options": {
+                      "target": {
+                        "flag": "--target",
+                        "type": "string",
+                        "description": "Rust の target triple（aarch64-apple-darwin・x86_64-apple-darwin・universal-apple-darwin）。省略時は host の target"
+                      },
+                      "bundles": {
+                        "flag": "--bundles",
+                        "type": "string",
+                        "description": "作る bundle の種類を , で区切る（app・dmg）。省略時は Tauri の設定の bundle.targets"
+                      },
+                      "debug": {
+                        "flag": "--debug",
+                        "type": "boolean",
+                        "description": "debug の build にする"
+                      },
+                      "targetDir": {
+                        "flag": "--target-dir",
+                        "type": "string",
+                        "description": "cargo の target の dir（CARGO_TARGET_DIR として渡す）。省略時は環境の CARGO_TARGET_DIR か cargo の既定"
+                      }
+                    },
+                    "positionals": [
+                      {
+                        "name": "project",
+                        "type": "string",
+                        "description": "Tauri の CLI を起動する dir（Tauri の project の dir）。conf の場所は Tauri の CLI が探す。相対 path は起動した cwd から"
+                      }
+                    ]
+                  },
+                  "out": {
+                    "stdout": {
+                      "format": "json",
+                      "description": "成功・確かめの失敗: { ok, error?, project, signing: adhoc|identity, updaterKey: 有無, cli, tauriArgs, targetDir, log, artifacts: [{ kind: app|dmg|updater|updater-signature|other, path, signature?: { kind: adhoc|certificate|unsigned|unknown, identifier, format, runtime }, verified?, verifyError? }], durationMs }。build の失敗: { ok: false, error, project, log, durationMs }。lock が取れない: { ok: false, error: \"lock-busy\", project, lock: { path, owner: { pid, startedAt, project } } }。設定・道具の誤り: { ok: false, error }"
+                    },
+                    "stderr": "設定の警告と進捗（lock を取った・build の開始と log の path・終了）。build が失敗した時は log の末尾（秘密は伏せてある）",
+                    "exitCodes": {
+                      "0": "build と、成果物の .app の署名の確かめが通った",
+                      "1": "build か署名の確かめが失敗",
+                      "2": "使い方の誤り（project の dir が無い）",
+                      "3": "別の build が lock を持っている（待たずに終わる。stdout の lock に持ち主）",
+                      "4": "host の設定の誤り・道具の不足（codesign・cargo・Tauri の CLI・updater の鍵の file・password や公証の資格の環境変数）"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "sign",
+                "description": "指定の成果物（.app・.dmg・実行 file）を host の設定の identity で署名し直す（identity が無ければ ad-hoc）。元の署名の entitlements と hardened runtime などの flag は引き継ぐ（--entitlements を渡せばそちら）。identity の時は timestamp を付ける（no-timestamp で外せる）。署名の後に codesign --verify --strict（bundle は --deep も）で確かめ、署名の種類を出す。bundle の中の入れ子の code は署名し直さない（外側だけ）。",
+                "spec": {
+                  "usage": "macbuild sign [--entitlements <plist>] [--no-timestamp] <path>",
+                  "in": {
+                    "options": {
+                      "entitlements": {
+                        "flag": "--entitlements",
+                        "type": "string",
+                        "description": "署名に付ける entitlements の plist の path（省略時は元の署名の entitlements を引き継ぐ）"
+                      },
+                      "noTimestamp": {
+                        "flag": "--no-timestamp",
+                        "type": "boolean",
+                        "description": "identity の署名に timestamp を付けない（offline で署名する時）。ad-hoc では元から付けない"
+                      }
+                    },
+                    "positionals": [
+                      {
+                        "name": "path",
+                        "type": "string",
+                        "description": "署名し直す成果物の path。相対 path は起動した cwd から"
+                      }
+                    ]
+                  },
+                  "out": {
+                    "stdout": {
+                      "format": "json",
+                      "description": "{ ok, path, signing: adhoc|identity, verified, signature: { kind: adhoc|certificate|unsigned|unknown, identifier, format, runtime }, error? }。署名の失敗: { ok: false, path, signing, error }（error の identity・keychain の path は伏せる）。設定・道具の誤り: { ok: false, error }"
+                    },
+                    "stderr": "設定の警告と、失敗の時の message（伏せてある）",
+                    "exitCodes": {
+                      "0": "署名と確かめが通った",
+                      "1": "署名か確かめが失敗",
+                      "2": "使い方の誤り（path・entitlements の file が無い）",
+                      "4": "host の設定の誤り・codesign が無い"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "upload",
+                "description": "リモートで作った app の zip を、この host で署名・GitHub 公開するための受け口。呼ぶ MCP ツールは superbash-command。起動例: {\"action\":\"execute\",\"name\":\"macbuild upload\",\"args\":{\"listen\":\"<送信元から到達できるhost>:0\"},\"run_in_background\":true}。listen の host は確認済みのアドレスに置き換え、推測しない。起動応答の id を使い、同じ接続先の superbash-command に {\"action\":\"read_background\",\"job_id\":\"<起動応答のid>\",\"offset\":0,\"max_bytes\":16384} を渡す。read_background は独立したツールではない。開始直後の output（stdout/stderr 混合）から macbuild: upload: <url> と macbuild: upload-key: <key> の2行を取得する。まだ無ければ next_offset を次の offset にして再取得し、分割された行を結合する。upload は受信後も TTL まで動くため、終了や終了時の stdout JSON を待ってはいけない。送信元から、その URL に app の zip を POST し、HTTP 応答で受信・検査の成功を確認する。その後、TTL 内に macbuild release の args.source に短いキーを渡す。URL は POST 専用であり GET には使えない。短いキーと URL の認証 token は別物。token を含む URL は送信にだけ使い、報告やログに転載しない。TTL で受け口を閉じ、保存物とキーを削除する。TLS は提供しないため、信頼できる経路で使う。firewall や常駐設定を変更しない。",
+                "spec": {
+                  "usage": "macbuild upload [--listen <host:port>] [--advertise <host>] [--ttl <seconds>] [--max-bytes <bytes>]",
+                  "in": {
+                    "options": {
+                      "listen": {
+                        "flag": "--listen",
+                        "type": "string",
+                        "description": "HTTP の listen（host:port。IPv6 は [host]:port）。port=0 は空き port。既定は 127.0.0.1:0 で、別の機械からは直接届かない。リモートから送る場合は送信元から到達できるアドレスを確認して指定する。0.0.0.0 または :: では advertise も必須"
+                      },
+                      "advertise": {
+                        "flag": "--advertise",
+                        "type": "string",
+                        "description": "URL に出す host。wildcard の listen では必須"
+                      },
+                      "ttl": {
+                        "flag": "--ttl",
+                        "type": "string",
+                        "description": "受け口と保存物の寿命（秒）。既定は 3600"
+                      },
+                      "maxBytes": {
+                        "flag": "--max-bytes",
+                        "type": "string",
+                        "description": "受信と展開後の大きさの上限（byte）。既定は 4 GiB"
+                      }
+                    },
+                    "positionals": []
+                  },
+                  "out": {
+                    "stdout": {
+                      "format": "json",
+                      "description": "{ ok, uploadKey?, uploadUrl, received?, error? }。uploadUrl の token は伏せる。開始時だけ stderr に POST URL と uploadKey を出す。受信後も TTL まで待ち、終了時に保存物を削除する。"
+                    },
+                    "stderr": "開始時だけ token を含む POST URL とローカル参照用 uploadKey。失敗は固定の識別子（token は出さない）",
+                    "exitCodes": {
+                      "0": "zip を受信・検査し、TTL が終わった",
+                      "1": "受信・起動の失敗、未受信の時間切れ、signal による中断",
+                      "2": "使い方の誤り、受信した zip の形・内容が不正",
+                      "4": "mac（darwin）でない"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "release",
+                "description": "app の zip を確保し、中の code を深い順に host の identity（無ければ ad-hoc）で署名・検証して GitHub release を実際に作る。upload 経由では、POST の受信・検査成功を確認してから、TTL 内に同じ host・実行ユーザーで呼ぶ。MCP 呼び出し例: {\"action\":\"execute\",\"name\":\"macbuild release\",\"args\":{\"source\":\"<upload-keyの短いキー>\",\"repo\":\"<owner/name>\",\"tag\":\"<確認済みのtag>\"},\"run_in_background\":true}。source は args 内の必須 positional。upload URL や URL の token ではなく短いキーを渡し、受信済み zip をローカルで参照する。upload URL から GET し直さない。不明・未受信・期限切れのキーは待たずに失敗する。既に持つ http/https の成果物 zip URL を source に渡す用途もある。identity と GitHub 認証は host の設定と gh を使い、秘密値を要求・表示しない。macbuild sign は外側だけを署名する別用途であり、この葉の代用にしない。起動応答の id を同じ接続先の superbash-command の action=read_background・job_id に渡し、next_offset で出力を読み進める。起動成功だけで署名・公開成功としない。終了と未読出力の読み切りを確認し、exit_code と終了時 JSON の ok・verified・release を確認する。release URL は gh が返した値だけを使い、組み立てない。公開前に repo・tag と既存 release を確認し、不明なら質問する。既存 release は上書きしない。公開の失敗や応答の途絶後に再試行する前は既存 release・asset の状態を確認する。gh の失敗でも署名済み zip は asset の path に残す。公証・staple はしないため、公証済み配布物として扱わない。",
+                "spec": {
+                  "usage": "macbuild release --repo <owner/name> --tag <tag> [--title <title>] [--notes-file <file>] [--target <ref>] [--draft] [--prerelease] [--entitlements <plist>] [--no-timestamp] [--max-bytes <bytes>] <source>",
+                  "in": {
+                    "options": {
+                      "repo": {
+                        "flag": "--repo",
+                        "type": "string",
+                        "description": "GitHub の owner/name（必須）"
+                      },
+                      "tag": {
+                        "flag": "--tag",
+                        "type": "string",
+                        "description": "release の tag（必須。- で始めない）"
+                      },
+                      "title": {
+                        "flag": "--title",
+                        "type": "string",
+                        "description": "release の題。省略時は tag"
+                      },
+                      "notesFile": {
+                        "flag": "--notes-file",
+                        "type": "string",
+                        "description": "release の本文の file の path。省略時は空"
+                      },
+                      "target": {
+                        "flag": "--target",
+                        "type": "string",
+                        "description": "tag が無い時にその tag を作る branch か commit。省略時は repo の既定"
+                      },
+                      "draft": {
+                        "flag": "--draft",
+                        "type": "boolean",
+                        "description": "下書きの release にする"
+                      },
+                      "prerelease": {
+                        "flag": "--prerelease",
+                        "type": "boolean",
+                        "description": "prerelease にする"
+                      },
+                      "entitlements": {
+                        "flag": "--entitlements",
+                        "type": "string",
+                        "description": "外側の app に付ける entitlements の plist の path。中の code には付けない"
+                      },
+                      "noTimestamp": {
+                        "flag": "--no-timestamp",
+                        "type": "boolean",
+                        "description": "identity の署名に timestamp を付けない（offline で署名する時）。ad-hoc では元から付けない"
+                      },
+                      "maxBytes": {
+                        "flag": "--max-bytes",
+                        "type": "string",
+                        "description": "取得と展開後の大きさの上限（byte）。既定は 4 GiB"
+                      }
+                    },
+                    "positionals": [
+                      {
+                        "name": "source",
+                        "type": "string",
+                        "description": "upload のキー、または既に持つ http/https の成果物 zip の URL。ローカル path・URL の userinfo・query・fragment は使えない"
+                      }
+                    ]
+                  },
+                  "out": {
+                    "stdout": {
+                      "format": "json",
+                      "description": "{ ok, signing: adhoc|identity|null, verified, signature, asset, release, error? }。asset は署名済み zip の path（公開失敗でも残す）。release は gh が返した URL だけ（無ければ null）。秘密は伏せる。"
+                    },
+                    "stderr": "設定の警告と失敗の message（秘密は伏せる）",
+                    "exitCodes": {
+                      "0": "app の署名・検証と GitHub release の作成が通った",
+                      "1": "取得・署名・検証・release の作成が失敗（認証・権限・重複など）",
+                      "2": "使い方の誤り、source・repo・tag・file・zip が不正",
+                      "4": "mac（darwin）でない、host の設定の誤り、codesign・gh が PATH に無い"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "publish",
+        "entry": "dist/cli.mjs",
+        "module": "dist/main.mjs",
+        "sandbox": {
+          "write": [
+            "~/.npm",
+            "~/.config/gh",
+            "$TMPDIR"
+          ],
+          "network": true
+        },
+        "commands": [
+          {
+            "name": "npm",
+            "description": "npm の package を publish する（実際に公開される）。host の npm の設定（npm login）を使う。",
+            "category": "publish",
+            "version": "0.10.0-rc.1",
+            "spec": {
+              "subcommand": "npm"
+            },
+            "subcommands": [
+              {
+                "name": "publish",
+                "description": "指定の tarball か dir を npm publish で registry に publish する。registry は --registry で受け、省略時は npm 自身の設定のまま（wrapper は宛先を持たない）。認証は host の npm login（host の npm の設定）をそのまま使い、wrapper は token を読まない。--registry を付けた時、package の publishConfig.registry がそれと違えば publish しない。publish（dry-run 含む）の前に、--registry を付けた時、または scope も publishConfig.registry も無い package の時は、その registry（--registry か npm の既定の registry）に短い上限（10 秒・retry 無し）で届くか npm ping で確かめ、届かなければ publish せずすぐ ok:false（終了 code 1）を返す。--registry が無く、package が scope 付きか publishConfig.registry を持つ時は、npm ping が別の registry を確かめて誤判定するので ping を省き、publish 自身に任せる（出力の pingSkipped が true）（launchd 常駐の process は macOS のローカルネットワーク制限で届かない事がある）。dry-run の成功は registry に届く事と認証を保証しない（この確かめは届く事だけを手当てする）。実際に公開されるので、dry-run で確かめてから使う。長くなりうるので run_in_background で呼ぶ。Claude Code の 1 回の呼び出しの上限（既定 60 秒、mcp 設定の timeout で延ばす）で打ち切られても command は走り続けるので、本番 publish を呼び直す前に registry に出たかを確かめる。",
+                "spec": {
+                  "usage": "npm publish [--registry <url>] [--tag <tag>] [--access <public|restricted>] [--dry-run] <target>",
+                  "in": {
+                    "options": {
+                      "registry": {
+                        "flag": "--registry",
+                        "type": "string",
+                        "description": "publish する registry の URL（http か https。認証情報を入れない）。省略時は npm 自身の設定（host の npm の設定）のまま"
+                      },
+                      "tag": {
+                        "flag": "--tag",
+                        "type": "string",
+                        "description": "dist-tag（省略時は npm の既定の latest）"
+                      },
+                      "access": {
+                        "flag": "--access",
+                        "type": "string",
+                        "description": "public か restricted（scope の package の公開範囲。省略時は npm の既定）"
+                      },
+                      "dryRun": {
+                        "flag": "--dry-run",
+                        "type": "boolean",
+                        "description": "実際には出さず、npm の dry-run で確かめる"
+                      }
+                    },
+                    "positionals": [
+                      {
+                        "name": "target",
+                        "type": "string",
+                        "description": "publish する tarball（.tgz・.tar.gz）か package の dir。相対 path は起動した cwd から"
+                      }
+                    ]
+                  },
+                  "out": {
+                    "stdout": {
+                      "format": "json",
+                      "description": "成功: { ok: true, registry, target, targetKind: dir|tarball, name, version, tag, access, dryRun, pingSkipped }（pingSkipped は届くかの確かめを省いたか）。失敗: { ok: false, ...同じ, error }（error は秘密を伏せた npm の message）。registry は --registry の値（省略時は null）。設定・道具・使い方の誤り: { ok: false, error }（使い方の誤りは stdout に出さない）"
+                    },
+                    "stderr": "進捗（名前・版・registry）と失敗の message（伏せてある）",
+                    "exitCodes": {
+                      "0": "publish できた（dry-run なら確かめが通った）",
+                      "1": "npm publish の失敗、registry に届かない、または --registry を付けた時に package の publishConfig.registry が違う",
+                      "2": "使い方の誤り（target が無い・tag や access の形が不正）",
+                      "4": "host の設定の誤り・npm が無い"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "name": "github",
+            "description": "GitHub の repo と release を作る（実際に作られる）。host の gh の認証を使う。",
+            "category": "publish",
+            "version": "0.10.0-rc.1",
+            "spec": {
+              "subcommand": "github"
+            },
+            "subcommands": [
+              {
+                "name": "repo",
+                "description": "repo の操作",
+                "subcommands": [
+                  {
+                    "name": "create",
+                    "description": "host の gh の CLI（gh repo create）で GitHub の repo を作る。認証は host の gh の認証をそのまま使う。公開範囲の既定は private。",
+                    "spec": {
+                      "usage": "github repo create [--visibility <public|private|internal>] [--description <text>] <repo>",
+                      "in": {
+                        "options": {
+                          "visibility": {
+                            "flag": "--visibility",
+                            "type": "string",
+                            "description": "公開範囲（public・private・internal）。省略時は private"
+                          },
+                          "description": {
+                            "flag": "--description",
+                            "type": "string",
+                            "description": "repo の説明"
+                          }
+                        },
+                        "positionals": [
+                          {
+                            "name": "repo",
+                            "type": "string",
+                            "description": "owner/name"
+                          }
+                        ]
+                      },
+                      "out": {
+                        "stdout": {
+                          "format": "json",
+                          "description": "成功: { ok: true, repo, visibility, url }（url は gh が返した物だけ。無ければ null）。失敗: { ok: false, repo, visibility, error }（error は秘密を伏せた message）。"
+                        },
+                        "stderr": "進捗と失敗の message（伏せてある）",
+                        "exitCodes": {
+                          "0": "repo を作れた",
+                          "1": "repo の作成が失敗（認証・権限・重複など。message は伏せてある）",
+                          "2": "使い方の誤り（repo・visibility・description の形が不正）",
+                          "4": "gh が PATH に無い"
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "release",
+                "description": "release の操作",
+                "subcommands": [
+                  {
+                    "name": "create",
+                    "description": "host の gh の CLI（gh release create）で GitHub の release を作る（tag・題・本文の file・target・draft・prerelease・asset の添付）。認証は host の gh の認証をそのまま使う。",
+                    "spec": {
+                      "usage": "github release create [--title <title>] [--notes-file <file>] [--target <ref>] [--draft] [--prerelease] [--assets <file,...>] <repo> <tag>",
+                      "in": {
+                        "options": {
+                          "title": {
+                            "flag": "--title",
+                            "type": "string",
+                            "description": "release の題。省略時は tag"
+                          },
+                          "notesFile": {
+                            "flag": "--notes-file",
+                            "type": "string",
+                            "description": "release の本文の file の path。省略時は空"
+                          },
+                          "target": {
+                            "flag": "--target",
+                            "type": "string",
+                            "description": "tag が無い時にその tag を作る branch か commit。省略時は repo の既定"
+                          },
+                          "draft": {
+                            "flag": "--draft",
+                            "type": "boolean",
+                            "description": "下書きの release にする"
+                          },
+                          "prerelease": {
+                            "flag": "--prerelease",
+                            "type": "boolean",
+                            "description": "prerelease にする"
+                          },
+                          "assets": {
+                            "flag": "--assets",
+                            "type": "string",
+                            "description": "添付する file の path を , で区切る（相対 path は cwd から。path に , と # は使えない）"
+                          }
+                        },
+                        "positionals": [
+                          {
+                            "name": "repo",
+                            "type": "string",
+                            "description": "owner/name"
+                          },
+                          {
+                            "name": "tag",
+                            "type": "string",
+                            "description": "release の tag（- で始めない）"
+                          }
+                        ]
+                      },
+                      "out": {
+                        "stdout": {
+                          "format": "json",
+                          "description": "成功: { ok: true, repo, tag, draft, prerelease, assets, url }（url は gh が返した物だけ。無ければ null）。失敗: { ok: false, repo, tag, draft, prerelease, assets, error }（error は秘密を伏せた message）。"
+                        },
+                        "stderr": "進捗と失敗の message（伏せてある）",
+                        "exitCodes": {
+                          "0": "release を作れた",
+                          "1": "release の作成が失敗（認証・権限・重複など。message は伏せてある）",
+                          "2": "使い方の誤り（repo・tag・path の形が不正、file が無い）",
+                          "4": "gh が PATH に無い"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "gitea",
+            "description": "Gitea の repo と release を作る（実際に作られる）。Gitea の URL は呼ぶ時の --url で受け、token は git credential fill で引く。",
+            "category": "publish",
+            "version": "0.10.0-rc.1",
+            "spec": {
+              "subcommand": "gitea"
+            },
+            "subcommands": [
+              {
+                "name": "repo",
+                "description": "repo の操作",
+                "subcommands": [
+                  {
+                    "name": "create",
+                    "description": "Gitea の REST API（/api/v1）を node の fetch から呼んで repo を作る（curl は使わない）。Gitea の URL は --url で受ける（必須）。token は実行時に git credential fill（protocol・host は --url から）で取り出し、出力に出さない。token の持ち主（GET /user の login）が owner と同じなら user の repo、違えば organization の repo。公開範囲の既定は private。",
+                    "spec": {
+                      "usage": "gitea repo create --url <url> [--visibility <public|private>] [--description <text>] <repo>",
+                      "in": {
+                        "options": {
+                          "url": {
+                            "flag": "--url",
+                            "type": "string",
+                            "description": "Gitea の URL（必須。http か https。API は <URL>/api/v1。認証情報を入れない）"
+                          },
+                          "visibility": {
+                            "flag": "--visibility",
+                            "type": "string",
+                            "description": "公開範囲（public・private）。省略時は private"
+                          },
+                          "description": {
+                            "flag": "--description",
+                            "type": "string",
+                            "description": "repo の説明"
+                          }
+                        },
+                        "positionals": [
+                          {
+                            "name": "repo",
+                            "type": "string",
+                            "description": "owner/name"
+                          }
+                        ]
+                      },
+                      "out": {
+                        "stdout": {
+                          "format": "json",
+                          "description": "成功: { ok: true, repo, visibility, url }（url は API が返した html_url だけ。無ければ null）。失敗: { ok: false, repo, visibility, error }（error は秘密を伏せた message）。"
+                        },
+                        "stderr": "進捗と失敗の message（伏せてある）",
+                        "exitCodes": {
+                          "0": "repo を作れた",
+                          "1": "repo の作成が失敗（認証・権限・重複など。message は伏せてある）",
+                          "2": "使い方の誤り（repo・visibility・description の形が不正、--url が無い・不正）",
+                          "4": "host の設定の誤り・git が無い・git の credential から token が取れない"
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "release",
+                "description": "release の操作",
+                "subcommands": [
+                  {
+                    "name": "create",
+                    "description": "Gitea の REST API（/api/v1）を node の fetch から呼んで release を作り、asset を添付する（curl は使わない）。Gitea の URL は --url で受ける（必須）。token は実行時に git credential fill（protocol・host は --url から）で取り出し、出力に出さない。asset の添付が途中で失敗した時は、release は作成済みのまま、url・uploaded・failedAsset を返す。",
+                    "spec": {
+                      "usage": "gitea release create --url <url> [--title <title>] [--notes-file <file>] [--target <ref>] [--draft] [--prerelease] [--assets <file,...>] <repo> <tag>",
+                      "in": {
+                        "options": {
+                          "url": {
+                            "flag": "--url",
+                            "type": "string",
+                            "description": "Gitea の URL（必須。http か https。API は <URL>/api/v1。認証情報を入れない）"
+                          },
+                          "title": {
+                            "flag": "--title",
+                            "type": "string",
+                            "description": "release の題。省略時は tag"
+                          },
+                          "notesFile": {
+                            "flag": "--notes-file",
+                            "type": "string",
+                            "description": "release の本文の file の path。省略時は空"
+                          },
+                          "target": {
+                            "flag": "--target",
+                            "type": "string",
+                            "description": "tag が無い時にその tag を作る branch か commit。省略時は repo の既定"
+                          },
+                          "draft": {
+                            "flag": "--draft",
+                            "type": "boolean",
+                            "description": "下書きの release にする"
+                          },
+                          "prerelease": {
+                            "flag": "--prerelease",
+                            "type": "boolean",
+                            "description": "prerelease にする"
+                          },
+                          "assets": {
+                            "flag": "--assets",
+                            "type": "string",
+                            "description": "添付する file の path を , で区切る（相対 path は cwd から。path に , と # は使えない）"
+                          }
+                        },
+                        "positionals": [
+                          {
+                            "name": "repo",
+                            "type": "string",
+                            "description": "owner/name"
+                          },
+                          {
+                            "name": "tag",
+                            "type": "string",
+                            "description": "release の tag（- で始めない）"
+                          }
+                        ]
+                      },
+                      "out": {
+                        "stdout": {
+                          "format": "json",
+                          "description": "成功: { ok: true, repo, tag, draft, prerelease, assets, uploaded, url }（url は API が返した html_url だけ。無ければ null）。失敗: { ok: false, repo, tag, draft, prerelease, assets, uploaded, error }（error は秘密を伏せた message）。asset の添付が失敗した時は uploaded（添付できた file）と failedAsset も出す。"
+                        },
+                        "stderr": "進捗と失敗の message（伏せてある）",
+                        "exitCodes": {
+                          "0": "release を作れた",
+                          "1": "release の作成が失敗（認証・権限・重複など。message は伏せてある）",
+                          "2": "使い方の誤り（repo・tag・path の形が不正、file が無い）",
+                          "4": "host の設定の誤り・git が無い・git の credential から token が取れない"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "release",
+        "entry": "dist/cli.mjs",
+        "module": "dist/main.mjs",
+        "sandbox": {
+          "write": [
+            "$TMPDIR"
+          ],
+          "network": true
+        },
+        "commands": [
+          {
+            "name": "release",
+            "description": "認可済みのリリースの受付と照会の窓口。常駐サービスへ頼むだけで、この command 自身は build・署名・公開をしない。署名方式・entitlements・配布先は製品の登録で決まり、引数では受けない。鍵・公開の資格・非公開の配布先は出力に出さない。",
+            "category": "publish",
+            "version": "0.10.0-rc.1",
+            "subcommands": [
+              {
+                "name": "prepare-upload",
+                "description": "Git なしの入力（成果物・source の archive）の受け渡し口を 1 つ発行する。返る upload の method・url・headers のとおりに、呼ぶ側が file を HTTP で 1 回だけ送る（MCP の引数や出力に file の中身を載せない）。url は期限つき・書き込み専用の秘密で、会話・報告・Issue に転載しない。サービスは受けた物の大きさと SHA-256 を計算し直し、宣言と合った時だけ upload_id を確定する。その後 release submit の uploadId に upload_id を渡す。",
+                "spec": {
+                  "usage": "release prepare-upload --project <id> --version <version> --kind <kind> --bytes <bytes> --sha256 <hex>",
+                  "in": {
+                    "options": {
+                      "project": {
+                        "flag": "--project",
+                        "type": "string",
+                        "description": "製品の ID（英小文字・数字・-）。未登録の製品は、入口の主体の固定の署名ポリシーがある時だけ受ける（verify だけ）。必須"
+                      },
+                      "version": {
+                        "flag": "--version",
+                        "type": "string",
+                        "description": "製品の版（英数字と . + -、先頭は英数字）。必須"
+                      },
+                      "kind": {
+                        "flag": "--kind",
+                        "type": "string",
+                        "description": "app-archive・cli-archive・source-archive のどれか。必須"
+                      },
+                      "bytes": {
+                        "flag": "--bytes",
+                        "type": "string",
+                        "description": "送る file の大きさ（byte。正の整数）。必須"
+                      },
+                      "sha256": {
+                        "flag": "--sha256",
+                        "type": "string",
+                        "description": "送る file の SHA-256（hex 64 文字、小文字）。必須"
+                      }
+                    },
+                    "positionals": []
+                  },
+                  "out": {
+                    "stdout": {
+                      "format": "json",
+                      "description": "{ ok: true, upload_id, expires_at, upload: { method, url, headers } }。失敗は { ok: false, error_code, error }"
+                    },
+                    "stderr": "失敗の時だけ error_code を 1 行",
+                    "exitCodes": {
+                      "0": "受け渡し口を発行した",
+                      "1": "サービスが要求を拒否した（stdout の error_code に理由）",
+                      "2": "使い方の誤り（引数の形・組み合わせ）",
+                      "4": "常駐サービスに届かない、入口の設定の誤り（error_code は service-unavailable）"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "submit",
+                "description": "リリースのジョブを受け付けて、すぐ返る（署名・公開の完了は待たない）。mode は verify（署名と検証まで。外へ出さない）か publish（登録済みの配布先へ出す。実際に公開される）。入力は uploadId（release prepare-upload で確定した受付）か commit（登録済みの repo の完全な commit ID）のどちらか 1 つ。同じ製品・版・mode・入力の再呼び出しは同じ job_id を返し、失敗したジョブなら済んでいない工程だけを続ける（二重に公開しない）。publish は同じ入力の verify の合格と公開の権限が要る。受付の成功は署名・公開の成功ではない。結果は release status で読む。",
+                "spec": {
+                  "usage": "release submit --project <id> --version <version> --mode <verify|publish> (--upload-id <id> | --commit <sha>)",
+                  "in": {
+                    "options": {
+                      "project": {
+                        "flag": "--project",
+                        "type": "string",
+                        "description": "製品の ID（英小文字・数字・-）。未登録の製品は、入口の主体の固定の署名ポリシーがある時だけ受ける（verify だけ）。必須"
+                      },
+                      "version": {
+                        "flag": "--version",
+                        "type": "string",
+                        "description": "製品の版（英数字と . + -、先頭は英数字）。必須"
+                      },
+                      "mode": {
+                        "flag": "--mode",
+                        "type": "string",
+                        "description": "verify（署名と検証まで）か publish（登録済みの配布先へ出す）。必須"
+                      },
+                      "uploadId": {
+                        "flag": "--upload-id",
+                        "type": "string",
+                        "description": "release prepare-upload が返し、送信で確定した upload_id。commit とどちらか 1 つ"
+                      },
+                      "commit": {
+                        "flag": "--commit",
+                        "type": "string",
+                        "description": "登録済みの repo の完全な commit ID（hex 40 文字、小文字）。uploadId とどちらか 1 つ"
+                      }
+                    },
+                    "positionals": []
+                  },
+                  "out": {
+                    "stdout": {
+                      "format": "json",
+                      "description": "{ ok: true, job_id, state, deduplicated }。失敗は { ok: false, error_code, error }"
+                    },
+                    "stderr": "失敗の時だけ error_code を 1 行",
+                    "exitCodes": {
+                      "0": "受け付けた（署名・公開の結果ではない）",
+                      "1": "サービスが要求を拒否した（stdout の error_code に理由）",
+                      "2": "使い方の誤り（引数の形・組み合わせ）",
+                      "4": "常駐サービスに届かない、入口の設定の誤り（error_code は service-unavailable）"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "status",
+                "description": "ジョブの状態を読む。state は queued・validating・building・signing・verifying・publishing・published・succeeded・failed。succeeded だけが完了（publish では Cask の反映と公開物の取り直しの照合まで済んだ時）。failed の時は stage・error_code・blocker（止まった工程と、再開できるか）を見て、直してから同じ release submit を呼び直す。機械は error_code を読む（error は伏せ字済みの 1 行）。ほかの主体のジョブは見えない。",
+                "spec": {
+                  "usage": "release status --job-id <id>",
+                  "in": {
+                    "options": {
+                      "jobId": {
+                        "flag": "--job-id",
+                        "type": "string",
+                        "description": "release submit が返した job_id。必須"
+                      }
+                    },
+                    "positionals": []
+                  },
+                  "out": {
+                    "stdout": {
+                      "format": "json",
+                      "description": "{ ok: true, job_id, project, version, mode, state, stage?, error_code?, error?, blocker?: { stage, step, resumable }, input: { kind, sha256, bytes }, signing?: { method: adhoc|self-signed|developer-id, verified }, artifacts: [{ name, sha256, bytes }], distribution?: { channel, visibility, reconciled, urls, ref? }, timestamps }。失敗は { ok: false, error_code, error }"
+                    },
+                    "stderr": "失敗の時だけ error_code を 1 行",
+                    "exitCodes": {
+                      "0": "状態を出した（ジョブが failed でも 0。state を読む）",
+                      "1": "サービスが要求を拒否した（stdout の error_code に理由）",
+                      "2": "使い方の誤り（引数の形・組み合わせ）",
+                      "4": "常駐サービスに届かない、入口の設定の誤り（error_code は service-unavailable）"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "prepare-download",
+                "description": "署名済み成果物の取得口を 1 つ発行する。完了（succeeded）した自分のジョブの、release status の artifacts にある物だけ。返る download の method・url のとおりに、呼ぶ側が HTTP で 1 回だけ取得し、取得した file の大きさと SHA-256 を、返った artifact の bytes・sha256 と照合する（合わない物は使わない）。url は期限つき・1 回限りの秘密で、会話・報告・Issue に転載しない。転送が途中で切れた時・期限が切れた時は、この command を呼び直して新しい url を得る（古い url は使えなくなる）。MCP の引数や出力に file の中身は載せない。ほかの主体のジョブの成果物は取得できない。",
+                "spec": {
+                  "usage": "release prepare-download --job-id <id> [--name <name>]",
+                  "in": {
+                    "options": {
+                      "jobId": {
+                        "flag": "--job-id",
+                        "type": "string",
+                        "description": "release submit が返した job_id。必須"
+                      },
+                      "name": {
+                        "flag": "--name",
+                        "type": "string",
+                        "description": "release status の artifacts にある成果物の名前。成果物が 1 つの時は省ける"
+                      }
+                    },
+                    "positionals": []
+                  },
+                  "out": {
+                    "stdout": {
+                      "format": "json",
+                      "description": "{ ok: true, download_id, expires_at, artifact: { name, sha256, bytes }, download: { method, url } }。失敗は { ok: false, error_code, error }"
+                    },
+                    "stderr": "失敗の時だけ error_code を 1 行",
+                    "exitCodes": {
+                      "0": "取得口を発行した",
+                      "1": "サービスが要求を拒否した（stdout の error_code に理由）",
+                      "2": "使い方の誤り（引数の形・組み合わせ）",
+                      "4": "常駐サービスに届かない、入口の設定の誤り（error_code は service-unavailable）"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

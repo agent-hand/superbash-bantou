@@ -22,7 +22,8 @@ test('package.json は toolset の形（bin を並べない・files は .manifes
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.repository.url, 'git+https://github.com/agent-hand/superbash-bantou.git');
   // 起動元は source だけを配る（binary は入れない。契約 docs/on-demand-signing.md 6 章）
-  assert.deepEqual(pkg.files, ['.manifest/', 'tools/', 'service/dist/', 'service/activation/release-activate.c', 'service/keychain/']);
+  // .superbash.json は files に足さないと npm pack の tarball に入らず、旧定義が黙って使われる
+  assert.deepEqual(pkg.files, ['.manifest/', '.superbash.json', 'tools/', 'service/dist/', 'service/activation/release-activate.c', 'service/keychain/']);
   assert.equal(pkg.bin, undefined);
 });
 
