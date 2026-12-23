@@ -46,7 +46,10 @@ function sha256Fd(file, fd) {
   });
 }
 
-export async function startReceiver({ config, store, now = () => new Date() }) {
+// 無通信のまま開いている接続を切るまでの時間。止まった送受信が worker を生かし続けないようにする。
+const SOCKET_IDLE_MS = 120_000;
+
+export async function startReceiver({ config, store, now = () => new Date(), socketIdleMs = SOCKET_IDLE_MS }) {
   const incoming = path.join(config.dataDir, 'incoming');
   const kept = path.join(config.dataDir, 'uploads');
   fs.rmSync(incoming, { recursive: true, force: true });
@@ -162,13 +165,21 @@ export async function startReceiver({ config, store, now = () => new Date() }) {
     send(201);
   }
 
+  // 受信・送信の途中の要求の数。処理が終わり、かつ応答が閉じた時に 1 つ減らす。
+  let inflight = 0;
   const listener = (req, res) => {
+    inflight++;
+    let waiting = 2;
+    const release = () => {
+      if (--waiting === 0) inflight--;
+    };
+    res.once('close', release);
     handler(req, res).catch(() => {
       if (!res.headersSent && !res.destroyed) {
         res.writeHead(500, { Connection: 'close' });
         res.end();
       }
-    });
+    }).finally(release);
   };
   const tls = config.upload.tls;
   const server = tls ? https.createServer({ cert: fs.readFileSync(tls.certFile), key: fs.readFileSync(tls.keyFile) }, listener) : http.createServer(listener);
@@ -176,6 +187,8 @@ export async function startReceiver({ config, store, now = () => new Date() }) {
     server.once('error', reject);
     server.listen(config.upload.port, config.upload.host, resolve);
   });
+  // 'timeout' を聞く物が無いので、無通信の接続は node が閉じる（受信の途中なら rejected、送信の途中なら aborted になる）。
+  server.setTimeout(socketIdleMs);
   const timer = setInterval(() => {
     try {
       sweepUploads({ config, store, now });
@@ -188,6 +201,20 @@ export async function startReceiver({ config, store, now = () => new Date() }) {
 
   return {
     port: server.address().port,
+    /**
+     * worker の生存の理由（docs/on-demand-signing.md 3 章）。
+     * inflight: 受信・送信の途中の HTTP の要求の数。
+     * leaseUntil: pending で期限前の upload・download のうち、最も遅い expires_at。無ければ null。
+     * 期限を過ぎた物は sweep を待たずに数えない。token・URL は載せない。
+     */
+    activity() {
+      const t = stamp(now());
+      let leaseUntil = null;
+      for (const r of [...store.uploadsIn('pending'), ...store.downloadsIn('pending')]) {
+        if (r.expires_at > t && (leaseUntil === null || r.expires_at > leaseUntil)) leaseUntil = r.expires_at;
+      }
+      return { inflight, leaseUntil };
+    },
     close() {
       clearInterval(timer);
       server.closeAllConnections();
