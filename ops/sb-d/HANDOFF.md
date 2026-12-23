@@ -8,7 +8,7 @@
 
 - PR: https://github.com/agent-hand/superbash-bantou/pull/28（`feat/sb-d-deploy` → `feat/r10-on-demand`。マージは SB-A）。差分は `ops/sb-d/` 配下だけ。
 - 移管時点の確認: 未 commit・未追跡・stash は 0 件、統合 branch（`a5895ad`）に対して behind 0。tag 0、Release 0、SB-B/C の branch なし。
-- 非公開の原本: 生 log 15 件は repo の外、SB-D の作業ディレクトリの `.scratch/sb-d/evidence/` に残してある（削除・移動・公開をしていない）。移管時に `evidence/RAW-MANIFEST.tsv` の sha256 と全件一致を再確認した。絶対 path と host は公開の場に書かず、非公開の経路で SB-A へ伝える。
+- 非公開の原本: 生 log 15 件は repo の外、SB-D の作業ディレクトリの `.scratch/sb-d/evidence/` に残してある（削除・移動・公開をしていない）。移管時に `evidence/RAW-MANIFEST.tsv` の sha256 と全件一致を再確認した。絶対 path と host は公開の場に書いていない。所在のメモを repo の外（SB-D の作業ディレクトリの `.scratch/sb-d/PRIVATE-HANDOFF-SB-A.md`）に置き、22:06 に agent-messenger でサムへ所在を送って SB-A への中継を頼んだ（送信は成功。サムの既読と SB-A への到達は未確認。届いていなければ SB-A はサムに確認する）。
 - 本番（mac200）: SB-D は読み取りだけを行った。launchd・process・設定・npx cache・鍵・台帳・待受範囲・既存クライアントは変更していない。
 
 ### 再開手順（SB-A 向け）
