@@ -1,0 +1,475 @@
+{
+  "issue": 22,
+  "owner": "SB-D",
+  "note": "required=true の step が全て合格（実測の exitCode 0 か verify pass）でなければ未完了。欠け・未実施は合格に数えない。",
+  "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+  "criteria": {
+    "1": "棚卸し（切替前の現状を実測で残す）",
+    "2": "隔離検証（本番と分けた環境で、固定版の取得から復旧まで）",
+    "3": "切替（本番の同じ URL のまま新版へ。失敗時は rollback）",
+    "4": "別 Mac 実測（通常リモート開発 Mac から、既存 LAN の MCP URL だけで）"
+  },
+  "steps": [
+    {
+      "id": "1-args",
+      "criterion": 1,
+      "title": "現行の起動引数",
+      "required": true,
+      "evidence": [
+        "launchd の ProgramArguments（値は伏せた形）",
+        "実 process の引数・PID",
+        "環境変数は名前だけ（値は残さない）"
+      ],
+      "rule": "実 process の引数が plist の ProgramArguments と一致する。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "1-lan-url",
+      "criterion": 1,
+      "title": "LAN の MCP URL",
+      "required": true,
+      "evidence": [
+        "scheme・host・port・path（query と token は残さない）"
+      ],
+      "rule": "host が loopback（127.0.0.1・localhost・::1）でなく LAN の宛先である。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "1-version",
+      "criterion": 1,
+      "title": "稼働中の版",
+      "required": true,
+      "evidence": [
+        "npm package の版",
+        "integrity または sha256"
+      ],
+      "rule": "版と integrity が実測で取れている（推測・文書からの転記は不合格）。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "1-ledger",
+      "criterion": 1,
+      "title": "台帳",
+      "required": true,
+      "evidence": [
+        "job の総数と状態別の件数",
+        "台帳 file の sha256",
+        "採取時刻"
+      ],
+      "rule": "件数と sha256 が取れている。切替後の 3-ledger-kept の比較元になる。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "1-rollback",
+      "criterion": 1,
+      "title": "rollback の準備",
+      "required": true,
+      "evidence": [
+        "旧版の固定版 tgz 名と integrity",
+        "旧 plist の退避先と sha256",
+        "戻し手順の読み合わせ記録"
+      ],
+      "rule": "退避物が現存し sha256 が一致し、戻し手順が文書にある。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "2-fresh-fetch",
+      "criterion": 2,
+      "title": "fresh npm cache で固定版を取得",
+      "required": true,
+      "evidence": [
+        "空の専用 cache dir（取得前の file 数 0）",
+        "固定版の指定（name@x.y.z）",
+        "取得 log の要約"
+      ],
+      "rule": "空の cache から registry 経由で固定版を取得できた（exitCode 0）。",
+      "forbidden": "ローカル tgz の同版差替えや npx cache の直接編集で取得した場合は不合格。 この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "2-integrity",
+      "criterion": 2,
+      "title": "integrity / SHA 照合",
+      "required": true,
+      "evidence": [
+        "registry の dist.integrity",
+        "取得物の sha512 または sha256",
+        "一致の有無"
+      ],
+      "rule": "取得物の hash が registry の値と一致。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresOutputs": true
+    },
+    {
+      "id": "2-launchd-shape",
+      "criterion": 2,
+      "title": "launchd と同形の起動",
+      "required": true,
+      "evidence": [
+        "ProgramArguments・user・WorkingDirectory・環境変数名が本番 plist と同形である比較結果",
+        "隔離であること（別 dataDir。port は別でもよい）"
+      ],
+      "rule": "本番と同形で起動し tools/list が返る。隔離環境の結果は 3 系列（本番切替）の合格に数えない。",
+      "forbidden": "別 port の隔離環境の成功を、本番切替の完了として書かない。 この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "2-worker-start",
+      "criterion": 2,
+      "title": "署名 worker の起動",
+      "required": true,
+      "evidence": [
+        "合成 fixture の job ID",
+        "worker の PID と起動時刻"
+      ],
+      "rule": "job を 1 件処理し、worker が起動して成功した。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresJob": true
+    },
+    {
+      "id": "2-idle-exit",
+      "criterion": 2,
+      "title": "idle 終了",
+      "required": true,
+      "evidence": [
+        "idle 閾値",
+        "最後の job 時刻と worker 消滅時刻",
+        "PID が消えた事の実測"
+      ],
+      "rule": "閾値経過後に worker の PID が消えている（人手の kill でない）。",
+      "forbidden": "手動 kill・OS 再起動/logout で消した場合は不合格。 この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "2-old-job",
+      "criterion": 2,
+      "title": "旧 job の互換",
+      "required": true,
+      "evidence": [
+        "旧版で作った job ID",
+        "新版での status と prepare-download の結果",
+        "取得物の sha256 が旧と同一"
+      ],
+      "rule": "旧 job を新版で参照でき、sha256 が同一。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresJob": true
+    },
+    {
+      "id": "2-recovery",
+      "criterion": 2,
+      "title": "復旧",
+      "required": true,
+      "evidence": [
+        "異常停止の方法（service 単位の操作に限る）",
+        "復旧までの時間",
+        "復旧後の job 処理の成功"
+      ],
+      "rule": "停止後に service と worker が復旧し、job が処理できる。",
+      "forbidden": "OS 再起動・logout での復旧確認は不可（launchctl kickstart など service 単位だけ）。 この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "3-precheck-zero",
+      "criterion": 3,
+      "title": "切替前の未完了 job と確立接続が 0",
+      "required": true,
+      "evidence": [
+        "未完了 job 数",
+        "確立接続数と採取方法"
+      ],
+      "rule": "未完了 job 0 かつ確立接続 0（実測）。0 でなければ切替に進まない。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "3-verify-state",
+      "criterion": 3,
+      "title": "切替後の状態照合",
+      "required": true,
+      "evidence": [
+        "取得版",
+        "起動引数（plist と実 process）",
+        "PID（切替前と違う事）",
+        "tools/list の内容（切替前と同じ名前の集合）"
+      ],
+      "rule": "4 項目すべてが期待値と一致。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "3-same-url",
+      "criterion": 3,
+      "title": "同じ URL のまま接続",
+      "required": true,
+      "evidence": [
+        "URL の host・port・path が切替前と同一",
+        "client 側の設定を変えていない事"
+      ],
+      "rule": "URL が不変で、別 Mac の既存設定のまま接続できる。",
+      "forbidden": "別 port・別 URL で通っても本番切替の完了としない。 この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "3-ledger-kept",
+      "criterion": 3,
+      "title": "台帳件数の保持",
+      "required": true,
+      "evidence": [
+        "切替前後の件数と台帳 sha256 の比較"
+      ],
+      "rule": "切替後の件数が切替前以上で、旧 job が全件参照できる。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresOutputs": false
+    },
+    {
+      "id": "3-rollback-ready",
+      "criterion": 3,
+      "title": "失敗時に戻せる状態",
+      "required": true,
+      "evidence": [
+        "1-rollback の退避物が切替直前にも現存する確認"
+      ],
+      "rule": "退避物の sha256 が 1-rollback と一致。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "3-rollback-run",
+      "criterion": 3,
+      "title": "rollback の実行（失敗が起きた場合のみ）",
+      "required": false,
+      "evidence": [
+        "実行した事実・原因・戻し後の照合"
+      ],
+      "rule": "実行したなら記録する。記録がある場合、切替は不成立として扱い 3-verify-state を再度合格させる。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "4-client",
+      "criterion": 4,
+      "title": "実測元が別の通常リモート開発 Mac",
+      "required": true,
+      "evidence": [
+        "host 名（署名ホストと別）",
+        "OS と arch",
+        "使った道具の版（remote-sign.mjs の commit）"
+      ],
+      "rule": "host が署名ホストと異なる。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "4-no-ssh-loopback",
+      "criterion": 4,
+      "title": "ssh 転送・loopback でない",
+      "required": true,
+      "evidence": [
+        "MCP URL の host（LAN）",
+        "ssh の process・port forward が無い事",
+        "接続先が loopback でない事"
+      ],
+      "rule": "URL の host が loopback でなく、ssh 経由でない。",
+      "forbidden": "署名ホストへ ssh・scp・port 転送した実測は不合格。 この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "4-cli-accept",
+      "criterion": 4,
+      "title": "未登録 CLI の受付",
+      "required": true,
+      "evidence": [
+        "prepare-upload の結果（upload_id と期限。URL は残さない）",
+        "PUT の http 状態"
+      ],
+      "rule": "Issue #22 の想定どおりの受付結果（実際の結果をそのまま記録。想定と違えば不合格）。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "4-cli-sign",
+      "criterion": 4,
+      "title": "未登録 CLI の署名",
+      "required": true,
+      "evidence": [
+        "submit の job ID と最終 state",
+        "入力の sha256"
+      ],
+      "rule": "state=succeeded で job ID がある。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresJob": true
+    },
+    {
+      "id": "4-cli-fetch",
+      "criterion": 4,
+      "title": "未登録 CLI の取得",
+      "required": true,
+      "evidence": [
+        "成果物名・sha256・bytes",
+        "prepare-download と GET の照合結果"
+      ],
+      "rule": "GET の sha256・bytes が status と一致（remote-sign.mjs の照合が「一致」）。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresOutputs": true
+    },
+    {
+      "id": "4-cli-verify",
+      "criterion": 4,
+      "title": "未登録 CLI の検証",
+      "required": true,
+      "evidence": [
+        "verify-artifact.sh の JSON"
+      ],
+      "rule": "verify の overall が pass（sha256・codesign_verify・authority・runtime・leaf_sha256・archs が pass）。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresVerify": true
+    },
+    {
+      "id": "4-cli-run",
+      "criterion": 4,
+      "title": "未登録 CLI の起動",
+      "required": true,
+      "evidence": [
+        "終了コードと先頭 1 行（sbd-hello <版> <nonce>）"
+      ],
+      "rule": "終了 0 で先頭行が埋め込んだ版と nonce と一致。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresVerify": true
+    },
+    {
+      "id": "4-tui-sign",
+      "criterion": 4,
+      "title": "JAI TUI universal の署名",
+      "required": true,
+      "evidence": [
+        "job ID",
+        "入力の sha256（製品名・版・file 名は内部記録だけ）"
+      ],
+      "rule": "state=succeeded。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresJob": true
+    },
+    {
+      "id": "4-tui-fetch",
+      "criterion": 4,
+      "title": "JAI TUI universal の取得",
+      "required": true,
+      "evidence": [
+        "成果物名・sha256・bytes"
+      ],
+      "rule": "GET の sha256・bytes が status と一致。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresOutputs": true
+    },
+    {
+      "id": "4-tui-verify",
+      "criterion": 4,
+      "title": "JAI TUI の sha / Authority / runtime / arch",
+      "required": true,
+      "evidence": [
+        "verify-artifact.sh の JSON"
+      ],
+      "rule": "Authority=bantou code signing、flags=0x10000(runtime)、TeamIdentifier=not set、leaf SHA-256=694940AF16579A477C3D96F3D3AC9CF91F32F085644D7735F2FF3D517D3B72FA、archs=x86_64+arm64、sha256 一致、すべて pass。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresVerify": true
+    },
+    {
+      "id": "4-tui-run",
+      "criterion": 4,
+      "title": "JAI TUI の起動",
+      "required": true,
+      "evidence": [
+        "--run の引数・終了コード・先頭 1 行（公開では合否だけ）"
+      ],
+      "rule": "終了 0。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresVerify": true
+    },
+    {
+      "id": "4-existing-product",
+      "criterion": 4,
+      "title": "既存製品の署名・取得・検証（可能な場合）",
+      "required": false,
+      "evidence": [
+        "製品ごとの job ID と verify JSON"
+      ],
+      "rule": "実施したら、verify が pass であること。実施しない場合は欠けのまま（合格とは書けない）。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "4-idle-exit",
+      "criterion": 4,
+      "title": "idle 後の worker 終了の確認",
+      "required": true,
+      "evidence": [
+        "idle 閾値と最後の job からの経過時間",
+        "worker 消滅の確認方法（MCP の応答か inventory の読み取り）"
+      ],
+      "rule": "閾値経過後に worker が居ない事が確認できた。",
+      "forbidden": "ホストで人が操作して確かめたものは不合格（4-no-host-manual）。 この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "4-resign-after-idle",
+      "criterion": 4,
+      "title": "idle 後の再署名",
+      "required": true,
+      "evidence": [
+        "新しい nonce の fixture sha256（前回と違う事）",
+        "新 job ID",
+        "verify JSON"
+      ],
+      "rule": "worker 終了後の新規要求が成功し、verify が pass。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresJob": true,
+      "requiresVerify": true
+    },
+    {
+      "id": "4-old-job-ref",
+      "criterion": 4,
+      "title": "旧 job の参照",
+      "required": true,
+      "evidence": [
+        "4-cli-sign の job ID",
+        "status と prepare-download の結果",
+        "取得物の sha256 が 4-cli-fetch と同一"
+      ],
+      "rule": "idle 後も旧 job を参照でき sha256 が同一。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。",
+      "requiresJob": true,
+      "requiresOutputs": true
+    },
+    {
+      "id": "4-reject-other-job",
+      "criterion": 4,
+      "title": "別 job の拒否",
+      "required": true,
+      "evidence": [
+        "他の job ID（または別 principal の job）への操作と拒否の結果（error_code）"
+      ],
+      "rule": "拒否され、成果物が得られない。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "4-reject-bad-token",
+      "criterion": 4,
+      "title": "無効 token の拒否",
+      "required": true,
+      "evidence": [
+        "改変した受け渡し先への PUT/GET の http 状態（4xx）。token は残さない"
+      ],
+      "rule": "拒否され、成果物が得られない。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "4-no-publish",
+      "criterion": 4,
+      "title": "無断公開なし",
+      "required": true,
+      "evidence": [
+        "実行した release 系の操作の一覧（submit mode=verify だけである事）",
+        "公開先（Releases・tap・registry）が変わっていない確認"
+      ],
+      "rule": "公開系の操作が 1 件も無い。",
+      "forbidden": "この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    },
+    {
+      "id": "4-no-host-manual",
+      "criterion": 4,
+      "title": "ホスト側の人手操作なし",
+      "required": true,
+      "evidence": [
+        "署名ホストでの人手の操作が無かった旨と確認元（操作者の申告・ホストの操作記録）"
+      ],
+      "rule": "人手の操作（確認画面の承認・手動コマンド・再起動）が無い。",
+      "forbidden": "人手の介入があった実測は不合格。 この step を満たすために、ローカル tgz の同版差替え・npx cache の直接編集・OS 再起動/logout・別 port での本番完了扱いをしない。行ったら不合格（note に理由）。"
+    }
+  ]
+}
