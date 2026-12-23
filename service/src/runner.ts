@@ -135,6 +135,8 @@ export function createRunner({ config, store, executors = {} }) {
     async idle() {
       while (loop) await loop;
     },
+    /** 止めてよいかの材料。待ち・実行中のジョブがあるか、待ちを捌いている最中なら busy。 */
+    activity: () => ({ busy: loop !== null || store.jobsPending() > 0 }),
     /** 止める。走っている工程は中断として残し、次の起動で続ける。 */
     stop() {
       if (stopped) return;

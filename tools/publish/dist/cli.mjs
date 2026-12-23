@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// ../../../superbash-bantou/node_modules/citty/dist/_chunks/libs/scule.mjs
+// node_modules/citty/dist/_chunks/libs/scule.mjs
 var NUMBER_CHAR_RE = /\d/;
 var STR_SPLITTERS = [
   "-",
@@ -66,7 +66,7 @@ function kebabCase(str, joiner) {
   return str ? (Array.isArray(str) ? str : splitByCase(str)).map((p) => p.toLowerCase()).join(joiner ?? "-") : "";
 }
 
-// ../../../superbash-bantou/node_modules/citty/dist/index.mjs
+// node_modules/citty/dist/index.mjs
 import { parseArgs as parseArgs$1 } from "node:util";
 function toArray(val) {
   if (Array.isArray(val)) return val;
@@ -1128,7 +1128,7 @@ var npm = defineCommand({
 
 // tools/publish/src/main.ts
 var main = defineCommand({
-  meta: { name: "publish", version: "0.9.0", description: "\u516C\u958B\u306E\u64CD\u4F5C\uFF08npm \u306E publish\u3001GitHub\u30FBGitea \u306E repo \u3068 release \u306E\u4F5C\u6210\uFF09" },
+  meta: { name: "publish", version: "0.10.0-rc.1", description: "\u516C\u958B\u306E\u64CD\u4F5C\uFF08npm \u306E publish\u3001GitHub\u30FBGitea \u306E repo \u3068 release \u306E\u4F5C\u6210\uFF09" },
   subCommands: { help, npm, github, gitea }
 });
 

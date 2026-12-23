@@ -147,6 +147,17 @@ function normalizeReadAs(r) {
   return out;
 }
 
+/** 要求時起動（省ける）。無ければ null（自分で socket を作って待ち受け、終わらない）。 */
+function normalizeActivation(a) {
+  if (a === undefined || a === null) return null;
+  if (!isObj(a)) bad('activation');
+  for (const k of Object.keys(a)) if (k !== 'mode' && k !== 'idleGraceSeconds') bad(`activation.${k} は書けない`);
+  if (a.mode !== 'launchd') bad('activation.mode は launchd');
+  const idleGraceSeconds = posInt(a.idleGraceSeconds, 'activation.idleGraceSeconds');
+  if (idleGraceSeconds > 86400) bad('activation.idleGraceSeconds は 86400 以下');
+  return { mode: 'launchd', idleGraceSeconds };
+}
+
 export function normalizeConfig(raw) {
   if (!isObj(raw)) bad('object でない');
   const dataDir = absPath(raw.dataDir, 'dataDir');
@@ -160,6 +171,9 @@ export function normalizeConfig(raw) {
     return { path: absPath(s.path, `sockets[${i}].path`), principal, mode };
   });
   if (new Set(sockets.map((s) => s.path)).size !== sockets.length) bad('sockets の path が重なっている');
+  const activation = normalizeActivation(raw.activation);
+  // 要求時起動では、主体を socket の path の一致だけで決める。主体の無い socket は通さない。
+  if (activation && sockets.some((s) => s.principal === null)) bad('activation の時は sockets[].principal が要る');
   const u = isObj(raw.upload) ? raw.upload : {};
   const listen = isObj(u.listen) ? u.listen : {};
   const upload = {
@@ -171,7 +185,7 @@ export function normalizeConfig(raw) {
   };
   const projects = {};
   for (const [id, p] of Object.entries(isObj(raw.projects) ? raw.projects : {})) projects[id] = normalizeProject(id, p);
-  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), signing: normalizeSigning(raw.signing), readAs: normalizeReadAs(raw.readAs), projects, policies: Object.fromEntries(Object.entries(isObj(raw.policies) ? raw.policies : {}).map(([who, p]) => [who, normalizePolicy(who, p)])) };
+  return { dataDir, sockets, upload, retentionDays: posInt(raw.retentionDays ?? 30, 'retentionDays'), signing: normalizeSigning(raw.signing), readAs: normalizeReadAs(raw.readAs), activation, projects, policies: Object.fromEntries(Object.entries(isObj(raw.policies) ? raw.policies : {}).map(([who, p]) => [who, normalizePolicy(who, p)])) };
 }
 
 /** 管理設定を読む。ほかの user が書ける file は読まない。 */

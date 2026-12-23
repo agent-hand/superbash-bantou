@@ -178,7 +178,7 @@ test('release: サービスに届かない・応答が壊れている時は終�
     const argv = argvOf('release status', { jobId: 'job_01JF3ZB7QH' });
     const missing = path.join(home, 'none.sock');
     for (const sock of ['', 'relative.sock', missing]) {
-      const r = await run(argv, cleanEnv(home, { RELEASE_SERVICE_SOCKET: sock }));
+      const r = await run(argv, cleanEnv(home, { RELEASE_SERVICE_SOCKET: sock, RELEASE_SERVICE_WAIT_MS: '300' }));
       assert.equal(r.status, 4, `${sock}: ${r.stderr}`);
       assert.equal(r.json.ok, false);
       assert.equal(r.json.error_code, 'service-unavailable');
@@ -189,7 +189,7 @@ test('release: サービスに届かない・応答が壊れている時は終�
   }
   for (const broken of ['not json\n', '[]\n', '{"ok":"yes"}\n', '']) {
     await withService(broken, async ({ env }) => {
-      const r = await run(argvOf('release status', { jobId: 'job_01JF3ZB7QH' }), env);
+      const r = await run(argvOf('release status', { jobId: 'job_01JF3ZB7QH' }), { ...env, RELEASE_SERVICE_WAIT_MS: '300' });
       assert.equal(r.status, 4, JSON.stringify(broken));
       assert.equal(r.json.error_code, 'service-unavailable');
     });

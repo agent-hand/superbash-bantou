@@ -16,12 +16,13 @@ const macbuildTops = manifest.commands.filter((c) => c.tool === 'macbuild');
 const macbuildLeaves = leaves(manifest, 'macbuild');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
-test('package.json は toolset の形（bin を並べない・files は .manifest/ と tools/ と、常駐サービスの service/dist/）', () => {
+test('package.json は toolset の形（bin を並べない・files は .manifest/ と tools/ と、署名 worker の service/dist/・起動元の source・keychain の道具）', () => {
   assert.equal(pkg.name, 'superbash-bantou');
-  assert.equal(pkg.version, '0.9.0');
+  assert.equal(pkg.version, '0.10.0-rc.1');
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.repository.url, 'git+https://github.com/agent-hand/superbash-bantou.git');
-  assert.deepEqual(pkg.files, ['.manifest/', 'tools/', 'service/dist/', 'service/keychain/']);
+  // 起動元は source だけを配る（binary は入れない。契約 docs/on-demand-signing.md 6 章）
+  assert.deepEqual(pkg.files, ['.manifest/', 'tools/', 'service/dist/', 'service/activation/release-activate.c', 'service/keychain/']);
   assert.equal(pkg.bin, undefined);
 });
 
@@ -98,7 +99,7 @@ test('toolconfig.json の tools と、入れ子の commands の木', () => {
     assert.equal(typeof node.description, 'string', name);
     if (depth === 1) {
       assert.ok(['macbuild', 'publish', 'release'].includes(node.tool), name);
-      assert.equal(node.version, '0.9.0', name);
+      assert.equal(node.version, '0.10.0-rc.1', name);
     } else {
       assert.equal(node.tool, undefined, `${name}: tool は上の要素だけ`);
       assert.equal(node.version, undefined, `${name}: version は上の要素だけ`);

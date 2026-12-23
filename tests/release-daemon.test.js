@@ -532,8 +532,13 @@ test('取得: succeeded のジョブの台帳にある成果物だけを、期�
     // token の生の値は台帳にも監査にも無い。監査には発行と受け渡しが残る
     const rows = JSON.stringify([svc.store.downloadsIn('used'), svc.store.downloadsIn('pending'), svc.store.downloadsIn('revoked'), svc.store.downloadsIn('expired'), svc.store.auditRows()]);
     for (const d of [d1, d2, d3, d4]) assert.equal(rows.includes(new URL(d.download.url).pathname.slice(3)), false);
+    // 受け渡しの監査は応答を書き終えた後に書かれるので、書かれるのを待ってから確かめる。全量を渡した 2 回（d2・d4）は served で、aborted は無い
+    const served = () => svc.store.auditRows().filter((r) => r.op === 'download-served').length;
+    await until(() => served() >= 2);
     const ops = svc.store.auditRows().map((r) => r.op);
     for (const op of ['prepare-download', 'download-served', 'download-expired', 'download-mismatch']) assert.ok(ops.includes(op), op);
+    assert.equal(served(), 2);
+    assert.equal(ops.includes('download-aborted'), false);
   }, { executors, clock });
 });
 
