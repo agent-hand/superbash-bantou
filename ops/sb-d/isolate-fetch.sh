@@ -28,19 +28,20 @@ while [ $# -gt 0 ]; do
   esac
 done
 EXACT='^(@[a-z0-9._-]+/)?[a-z0-9._-]+@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
-URLTGZ='^https://[A-Za-z0-9._/%+~-]+\.tgz$'
+URLTGZ='^https://[A-Za-z0-9._/%+~-]+\.(tgz|tar\.gz)$'
+GITSPEC='^git\+https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.git#[0-9a-f]{40}$'
 bad() { echo "$1"; echo 'result=FAILED'; exit 2; }
 [[ $ENTRY =~ $EXACT ]] || bad '--entry は 名前@固定版 だけ（file:・path・範囲・tag は不可）'
 [[ $EINT == sha512-* ]] || bad '--entry-integrity（sha512-...）が要る'
 if [ -n "$TOOLSET" ]; then
-  [[ $TOOLSET =~ $EXACT || $TOOLSET =~ $URLTGZ ]] || bad '--toolset は 名前@固定版 か https の .tgz だけ（file:・path は不可）'
-  [ -n "$TINT$TSHA" ] || bad '--toolset の期待値（--toolset-integrity か --toolset-sha256）が要る'
+  [[ $TOOLSET =~ $EXACT || $TOOLSET =~ $URLTGZ || $TOOLSET =~ $GITSPEC ]] || bad '--toolset は 名前@固定版・https の .tgz・git+https://github.com/<owner>/<repo>.git#<commit 40 桁> だけ（file:・path・branch・tag は不可）'
+  [[ -n "$TINT$TSHA" || $TOOLSET =~ $GITSPEC ]] || bad '--toolset の期待値（--toolset-integrity か --toolset-sha256）が要る'
 fi
 if [ $START = 1 ]; then
   [ -n "$TOOLSET" ] || bad '--start には --toolset が要る（superbash は toolset の引数が必須）'
   [[ $PORT == <1024-65535> ]] || bad '--start には --port（1024〜65535）が要る'
   for p in 7391 17391 17392 17393 8443 8444; do [ "$PORT" = $p ] && bad "port $p は本番・既存の物。隔離 port を使う"; done
-  [[ -z $ALLOW || $ALLOW == [a-z][a-z0-9-]# ]] || bad '--allow-cmd の形が違う'
+  [[ -z $ALLOW || $ALLOW =~ '^[a-z][a-z0-9-]*$' ]] || bad '--allow-cmd の形が違う'
 fi
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/sbd-iso.XXXXXX") || exit 1
@@ -97,9 +98,23 @@ check_url() { # <label> <url> <期待 integrity> <期待 sha256>
   return $ok
 }
 
+check_git() { # <label> <spec> <期待 integrity> <期待 sha256>。固定は commit の SHA。pack の sha は npm の版で変わり得るので、期待値が無ければ参考値
+  local f ok=0
+  echo "## $1 <git>（commit=${2##*#}）"
+  (cd $W/pack && npm pack "$2" --json >$W/gpack.json 2>$W/gpack.err) || { echo "  pack=fail $(tail -2 $W/gpack.err | tr '\n' ' ' | cut -c1-200)"; return 1; }
+  f=$W/pack/$(jget filename < $W/gpack.json)
+  [ -f "$f" ] || { echo '  pack=fail 取得した file が無い'; return 1; }
+  echo "  packed: name=$(jget name < $W/gpack.json) version=$(jget version < $W/gpack.json) bytes=$(stat -f %z $f) sha256=$(hash256 $f) top=$(tar tzf $f | cut -d/ -f1 | sort -u | tr '\n' ' ')"
+  cmp packed_vs_expected_integrity "$(hash512 $f)" "$3" || ok=1
+  cmp packed_vs_expected_sha256 "$(hash256 $f)" "$4" || ok=1
+  return $ok
+}
+
 check_npm entry "$ENTRY" "$EINT" '' || FAIL=1
 if [ -n "$TOOLSET" ]; then
-  if [[ $TOOLSET =~ $EXACT ]]; then check_npm toolset "$TOOLSET" "$TINT" "$TSHA" || FAIL=1; else check_url toolset "$TOOLSET" "$TINT" "$TSHA" || FAIL=1; fi
+  if [[ $TOOLSET =~ $EXACT ]]; then check_npm toolset "$TOOLSET" "$TINT" "$TSHA" || FAIL=1
+  elif [[ $TOOLSET =~ $GITSPEC ]]; then check_git toolset "$TOOLSET" "$TINT" "$TSHA" || FAIL=1
+  else check_url toolset "$TOOLSET" "$TINT" "$TSHA" || FAIL=1; fi
 fi
 
 if [ $START = 1 ] && [ $FAIL = 0 ]; then
@@ -108,7 +123,7 @@ if [ $START = 1 ] && [ $FAIL = 0 ]; then
   else
     args=(-y $ENTRY --host 127.0.0.1 --port $PORT); [ -n "$ALLOW" ] && args+=(--allow-cmd $ALLOW); [ -n "$TOOLSET" ] && args+=($TOOLSET)
     echo "  argv=npx ${args[*]}"
-    envs=(PATH=$PATH HOME=$W/home npm_config_cache=$W/cache npm_config_registry=$REG npm_config_update_notifier=false); [ -n "$SOCK" ] && envs+=(RELEASE_SERVICE_SOCKET=$SOCK)
+    envs=(PATH=$PATH HOME=$W/home npm_config_cache=$W/cache npm_config_registry=$REG npm_config_update_notifier=false npm_config_prefix=$W/prefix); mkdir -p $W/prefix; [ -n "$SOCK" ] && envs+=(RELEASE_SERVICE_SOCKET=$SOCK)
     env -i $envs perl -e 'setpgrp(0,0); exec @ARGV or exit 127' npx $args >$W/out.log 2>$W/err.log </dev/null &
     PG=$!
     lp=; for i in $(seq 1 60); do lp=$(lsof -nP -iTCP:$PORT -sTCP:LISTEN -t 2>/dev/null | head -1); [ -n "$lp" ] && break; kill -0 $PG 2>/dev/null || break; sleep 2; done

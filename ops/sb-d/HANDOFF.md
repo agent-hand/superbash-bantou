@@ -2,7 +2,40 @@
 
 契約 7 章で SB-D が書いてよい所は `ops/` なので、引継ぎはこの file に置く（`docs/` は SB-A の持ち物。`docs/handoff-macbuild-sign-release.md` へは書いていない）。
 
-## 2026-12-23 21:27 JST: 委任の成果の照合を追加、配備対象待ちで中断（最新）
+## 2026-12-23 21:31 JST: `isolate-fetch.sh --start` の成功経路を実測、配備対象待ちで中断（最新）
+
+状態は下の 2 節と同じ（正式配備・切替・別 Mac からの実測は未着手）。この節は、下の節の「未検証」のうち `isolate-fetch.sh --start` の分だけを更新する。mac200 には触れていない（手元の Mac の loopback 17499 と GitHub・npm の読み取りだけ）。
+
+### 実施内容（変更 file は `ops/sb-d/isolate-fetch.sh` だけ）
+- `--allow-cmd` の検査を正規表現へ修正。前の書き方（zsh の extendedglob 前提の `#`）は正しい値 `release` も rc=2 で拒否していた（`--start` が一度も起動まで進まなかった原因）。
+- `--toolset` に `git+https://github.com/<owner>/<repo>.git#<commit 40 桁>` を追加（branch・tag・短い SHA は rc=2）。固定は commit の SHA。`npm pack` した tgz の sha256 は npm の版で変わり得るので、期待値を渡さなければ参考値として出すだけ（skip）。
+- `--toolset` の https は `.tar.gz` も受ける。
+- 起動時の env に `npm_config_prefix=<一時 dir>/prefix` を追加（global の prefix へ書かせない）。
+
+### テスト・検証（手元の Mac、node v26.13.0・npm 11.20.0、生 log は `.scratch/sb-d/evidence/isolate-start-20261223-213048.log`）
+- 起動: `npx -y superbash@0.4.2 --host 127.0.0.1 --port 17499 --allow-cmd release git+https://github.com/agent-hand/superbash-bantou.git#a00aead75ec1aa09b29296cb654c1b05df8c9169` が rc=0、result=OK。
+  - entry: fetched_vs_registry=pass、fetched_vs_expected_integrity=pass。
+  - toolset: name=superbash-bantou version=0.9.0、pack の sha256 b621dc1d833ab472…（期待値なしで skip）。
+  - listen=ok（127.0.0.1:17499）、own_process_group=pass、binary_from_fresh_cache=pass。
+  - MCP: server は superbash 0.4.2、tools は `superbash-command`、has_release=true、has_prepare_download=true。
+  - 停止後: 待受 0、残った process 0、一時 dir 0、`/opt/homebrew/lib/node_modules` に superbash の link 0、一時 dir の prefix・home に file 0。
+- 拒否: branch 指定（`#main`）rc=2、短い SHA rc=2、誤った `--toolset-sha256` rc=1、`--allow-cmd 'Bad;x'` rc=2。
+
+### この実測が示さない事
+- toolset に使った a00aead は `feat/r10-on-demand` の先頭の commit で、起動経路の試験用。配備対象（SB-A の固定 ref・integrity）ではない。git の指定を正規の配布元として使ってよいかは未決（#22 の Q1 の範囲）。
+- `RELEASE_SERVICE_SOCKET` を渡していないので、service・worker には繋いでいない。worker の起動・idle 終了・旧 job・復旧（2 章）は未着手のまま。
+- `release`・`prepare-download` の葉は呼んでいない（tools/list に在る事だけ）。
+- https の `.tar.gz` を script で取る経路は、結果を確認できていない（未検証）。
+- mac200 の node v26.8.2・npm 11.19.1 での同じ起動は未実施。
+
+### 確認できた事実（21:31 の読み取り）
+- #22 のコメントは 4 件（SB-A の契約訂正 1、自分の 3）。サムの回答は未着。agent-messenger に新着なし。
+- 配備対象は未着: tag 0、GitHub Release なし、`npm view superbash-bantou` は E404。`origin/feat/r10-on-demand` は a00aead のまま。
+
+### 再開の手順
+下の 21:30 の節の「再開の手順」と同じ。3 の toolset は、SB-A の固定 ref が git の commit なら `--toolset git+https://github.com/agent-hand/superbash-bantou.git#<commit 40 桁>` で渡せる。launchd の変更案の entry 名は `release-service.mjs`。
+
+## 2026-12-23 21:27 JST: 委任の成果の照合を追加、配備対象待ちで中断（旧。`--start` の未検証は上の節で解消）
 
 状態は下の 21:30 の節と同じ（正式配備・切替・別 Mac からの実測は未着手）。この節は 21:30 の「未検証」のうち解消した分と、契約の訂正だけを書く。mac200 には触れていない（手元と GitHub の読み取りだけ）。
 
