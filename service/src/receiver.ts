@@ -72,11 +72,14 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
         rs.destroy();
         resolve(flushed);
       };
+      // 照合の間に相手が切れていた時は close がもう来ないので、待たずに終える。
+      if (res.destroyed) return finish();
       res.once('close', finish);
       rs.on('error', finish);
       rs.on('data', (chunk) => {
         const more = res.write(chunk, (e) => {
-          if (!e) flushed += chunk.length;
+          if (e) finish();
+          else flushed += chunk.length;
         });
         if (!more) {
           rs.pause();

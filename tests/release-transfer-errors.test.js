@@ -424,3 +424,28 @@ test('許していない method は 405、無い path は 404。受付は pendin
     assertNoSecrets(store, u.upload.url, d.download.url);
   });
 });
+
+test('GET: 応答を受け取る前に client が切断（照合の途中を含む）→ 待ち続けずに download-aborted、served とは記録しない、inflight 0、取り直しは再発行', async () => {
+  const big = crypto.randomBytes(8 << 20);
+  await withParts(async (ctx) => {
+    const { receiver, store, call } = ctx;
+    const { d, job_id } = await readyDownload(ctx);
+    const s = net.connect(receiver.port, '127.0.0.1', () => s.write(`GET ${pathOf(d.download.url)} HTTP/1.1\r\nHost: x\r\n\r\n`));
+    s.on('error', () => {});
+    await until(() => receiver.activity().inflight === 1);
+    s.destroy();
+    await until(() => store.auditRows().some((a) => a.op === 'download-aborted' && a.subject === d.download_id));
+    await idle(receiver);
+    assert.equal(store.auditRows().some((a) => a.op === 'download-served'), false);
+    assert.equal(store.downloadsIn('used').length, 1);
+    assert.deepEqual(receiver.activity(), { inflight: 0, leaseUntil: null });
+    const d2 = call('prepare-download', { job_id });
+    const again = await get(receiver.port, pathOf(d2.download.url));
+    assert.equal(again.status, 200);
+    assert.equal(again.body.length, big.length);
+    assert.deepEqual(again.body, big);
+    await until(() => store.auditRows().some((a) => a.op === 'download-served' && a.subject === d2.download_id && JSON.parse(a.detail).bytes === big.length));
+    await idle(receiver);
+    assertNoSecrets(store, d.download.url, d2.download.url);
+  }, { artifact: big });
+});
