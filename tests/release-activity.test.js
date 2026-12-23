@@ -183,3 +183,13 @@ test('activity: 止まった送信は無通信の時間で切られ、inflight �
     assert.deepEqual(receiver.activity(), { inflight: 0, leaseUntil: null });
   }, { socketIdleMs: 200 });
 });
+
+test('activity: 受け渡し口を閉じた後は、有効な受付が残っていても { inflight: 0, leaseUntil: null }（台帳を読まない）', async () => {
+  await withParts(async ({ receiver, call }) => {
+    const r = prepare(call, crypto.randomBytes(64));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(receiver.activity().leaseUntil, r.expires_at);
+    await receiver.close();
+    assert.deepEqual(receiver.activity(), { inflight: 0, leaseUntil: null });
+  });
+});

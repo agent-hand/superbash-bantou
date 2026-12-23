@@ -11,7 +11,8 @@ const test = require('node:test');
 
 const { ROOT, makeTmp, rmTmp, cleanEnv } = require('./helpers/env');
 
-const CLI = path.join(ROOT, 'tools', 'release', 'dist', 'cli.mjs');
+// dist ではなく source の入口を走らせる（dist は統合の時に SB-A が build する。この test は build 前の木でも再試行を確かめる）。
+const CLI = path.join(ROOT, 'tools', 'release', 'src', 'cli.ts');
 const ARGV = ['status', '--job-id', 'job_01JF3ZB7QH'];
 const OK = { ok: true, job_id: 'job_01JF3ZB7QH', state: 'succeeded' };
 

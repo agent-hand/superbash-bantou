@@ -167,6 +167,7 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
 
   // 受信・送信の途中の要求の数。処理が終わり、かつ応答が閉じた時に 1 つ減らす。
   let inflight = 0;
+  let closed = false;
   const listener = (req, res) => {
     inflight++;
     let waiting = 2;
@@ -208,6 +209,8 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
      * 期限を過ぎた物は sweep を待たずに数えない。token・URL は載せない。
      */
     activity() {
+      // 閉じた後は生存の理由にならない（台帳が先に閉じていても投げない）。
+      if (closed) return { inflight: 0, leaseUntil: null };
       const t = stamp(now());
       let leaseUntil = null;
       for (const r of [...store.uploadsIn('pending'), ...store.downloadsIn('pending')]) {
@@ -216,6 +219,7 @@ export async function startReceiver({ config, store, now = () => new Date(), soc
       return { inflight, leaseUntil };
     },
     close() {
+      closed = true;
       clearInterval(timer);
       server.closeAllConnections();
       return new Promise((resolve) => server.close(() => resolve()));
