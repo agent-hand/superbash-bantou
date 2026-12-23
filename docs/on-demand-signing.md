@@ -77,6 +77,8 @@ SB-B の側:
 ## 6. 版と配布（SB-A が決め、SB-D が受け取る）
 
 - 次の版の候補は `0.10.0-rc.1`。既に使われていれば正規の次の版にする。公開済みの版・tag・既存の候補を上書きしない。
+- 正規の配布経路（2026-12-23 Sam の回答、#21・#22）: GitHub の正式プレリリース tag `v0.10.0-rc.1`（未使用を確かめてから作る）と GitHub Release、および commit の完全な ID（40 桁）での固定取得。既存の GitHub の toolset 指定（`git+https://github.com/agent-hand/superbash-bantou.git#<commit 40 桁>`）を通常の npx で取得する。npm registry への新規 publish はしない。branch 名・短い ID・手元の tgz を配備の指定に使わない。
+- プレリリースを作る条件: 全テストの通過、独立レビュー、秘密と非公開の成果物が混ざっていない事の確認。3 つを SB-A が確かめた後に SB-A が作る。
 - `package.json` の `version`・`.manifest/toolconfig.json`・`tools/*/dist`・`service/dist`・build を触るのは SB-A だけ。SB-B・SB-C の PR に dist と版の変更を入れない（統合の時に SB-A が build し直し、dist の再現を確かめる）。
 - SB-A は統合の後、固定 ref（commit の完全な ID と tag）と package の integrity（tarball の SHA-256・SHA-512）を #22 へ渡す。SB-D は fresh な npm cache で正規の経路から取得し、その値と照合する。手元の tgz での同版の置き換えで完了扱いにしない。
 - worker の配置先（root の持ち物）へ置く `service/dist` は、同じ固定版の package から取り出した物で、照合してから置く。
