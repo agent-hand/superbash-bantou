@@ -368,3 +368,35 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 ### 再開の手順
 - 写しが要る時は `zsh ~/r10-etest-stage/r10-etest.sh up` で作り直す。他は 1 つ上の追記の「再開の手順」と同じ。
 - branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
+
+## 2026-12-23 21:30 追記: 必要時起動の署名（#21、SB-A）の契約固定と基点の整備（最新。作業は継続中）
+
+対象: agent-hand/superbash#21（親 #10）。worktree `.scratch/r21/wt-a`、branch `feat/sb-a-contract`、統合先 `feat/r10-on-demand`（SB-A だけが操作）。基点 `b5704cb0`。
+
+### 実施内容
+
+- 基点から `feat/r10-on-demand`・`feat/sb-a-contract` を作成（remote に新規追加）。
+- 共通契約 `docs/on-demand-signing.md` を固定（`96117c2`、entry 名の訂正 `edce6fb`）。#22・#23・#24 に通知。
+- `tools/*/dist` 6 file を作り直し（`4d69b2e`）。
+- 基点・配備の差分の記録 `docs/on-demand-inventory.md` を追加（1.1 は Sonnet の棚卸しを SB-A が主要値を確かめ直して反映。棚卸しの原文は `.scratch/r21/inventory-1.1.md`）。
+- #21 で Sam へ、正規の配布経路とプレリリース作成の承認を確認依頼。
+
+### 確認できた事実
+
+- main の中身は基点に全部入っている。版は main・基点・r20 とも 0.9.0。
+- npm に `superbash-bantou` は無く（E404）、tag・release は 0 件。`github:…#<commit>` の pack は fresh cache 2 回で同じ物になった。
+- 基点の CI は dist の差分（コメントの path）で失敗していた。`4d69b2e` の手元の結果は、作り直しの差分なし、tests 179・pass 178・fail 0・skipped 1。
+
+### 未実施・未検証
+
+- `4d69b2e` 以降の CI の合否（追記の時点で queued）。
+- タスク 3（B/C/D の PR のレビュー・統合・fresh pack/install）: PR 待ちで未着手。
+- タスク 4（版上げ・プレリリース・D への固定 ref と integrity の受け渡し）: Sam の回答待ちで未着手。tag・release・publish は作っていない。
+- mac200 の実機は見ていない（記録だけ）。
+
+### 再開の手順
+
+1. #21 の Sam の回答、#22〜#24 のコメントと `feat/r10-on-demand` 宛ての PR を確認する。
+2. `gh run list -R agent-hand/superbash-bantou --branch feat/r10-on-demand` で CI の合否を確認する。
+3. PR ごとに独立してレビューし、`.scratch/r21/wt-a` で `npm ci` → `npm run build` → `git diff --exit-code` → `node --test` を通してから統合する。dist と版は SB-A が作り直す。
+4. 承認の後に版を上げ、tag・prerelease を作り、commit の完全な ID・sha256・sha512 を #22 へ渡す。
