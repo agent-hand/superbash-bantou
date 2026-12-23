@@ -23,7 +23,7 @@
 第一候補は launchd の socket activation。実機で権限分離を保ったまま実証できなければ、別の方式へ進まず #24 / #21 で Sam へ停止報告する（sudo・shell・許可の緩和で補わない）。
 
 - **待ち受け**: 管理設定の `sockets[]` と同じ path・mode の Unix socket を、launchd（system domain の LaunchDaemon）が待ち受ける。worker が居ない間も socket は在り、入口の `connect` は通る。最初の接続で launchd が worker を起動する。`RunAtLoad`・`KeepAlive` は付けない。
-- **worker の process**: 署名専用の user（`UserName`）で動く。`ProgramArguments` は固定で、root の持ち物の配置先にある node と `service/dist/main.mjs` の絶対 path だけ。環境変数は `RELEASE_SERVICE_CONFIG` だけ。署名専用の user に npx・npm の取得・要求から来た引数や path・shell を渡さない。
+- **worker の process**: 署名専用の user（`UserName`）で動く。`ProgramArguments` は固定で、root の持ち物の配置先にある node と `service/dist/release-service.mjs`（`service/src/main.ts` の build の結果）の絶対 path だけ。環境変数は `RELEASE_SERVICE_CONFIG` だけ。署名専用の user に npx・npm の取得・要求から来た引数や path・shell を渡さない。
 - **管理設定の追加（省ける。追加は SB-B が `service/src/config.ts` に入れる）**: `activation: { "mode": "launchd", "idleGraceSeconds": <正の整数> }`。無い時は今の動作（自分で socket を作って待ち受け、終わらない）のまま。既存の config はそのまま読める。
 - **主体の対応**: activation の時、worker は受け取った待ち受けの fd を `sockets[]` の path と照合し、その socket の `principal` として扱う。照合できない fd・足りない path・主体の無い socket は、黙って通さず起動を失敗にする（終了 4、理由を stderr に 1 行）。activation の時、worker は socket を unlink・chmod しない（launchd の物）。
 - **唯一性**: worker は同時に 1 つ。launchd の job が 1 つである事に加え、`dataDir` の排他で二重起動を拒否する。同時に届いた要求は同じ worker が受ける。署名機の上の job は今までどおり直列。
@@ -77,6 +77,8 @@ SB-B の側:
 ## 6. 版と配布（SB-A が決め、SB-D が受け取る）
 
 - 次の版の候補は `0.10.0-rc.1`。既に使われていれば正規の次の版にする。公開済みの版・tag・既存の候補を上書きしない。
+- 正規の配布経路（2026-12-23 Sam の回答、#21・#22）: GitHub の正式プレリリース tag `v0.10.0-rc.1`（未使用を確かめてから作る）と GitHub Release、および commit の完全な ID（40 桁）での固定取得。既存の GitHub の toolset 指定（`git+https://github.com/agent-hand/superbash-bantou.git#<commit 40 桁>`）を通常の npx で取得する。npm registry への新規 publish はしない。branch 名・短い ID・手元の tgz を配備の指定に使わない。
+- プレリリースを作る条件: 全テストの通過、独立レビュー、秘密と非公開の成果物が混ざっていない事の確認。3 つを SB-A が確かめた後に SB-A が作る。
 - `package.json` の `version`・`.manifest/toolconfig.json`・`tools/*/dist`・`service/dist`・build を触るのは SB-A だけ。SB-B・SB-C の PR に dist と版の変更を入れない（統合の時に SB-A が build し直し、dist の再現を確かめる）。
 - SB-A は統合の後、固定 ref（commit の完全な ID と tag）と package の integrity（tarball の SHA-256・SHA-512）を #22 へ渡す。SB-D は fresh な npm cache で正規の経路から取得し、その値と照合する。手元の tgz での同版の置き換えで完了扱いにしない。
 - worker の配置先（root の持ち物）へ置く `service/dist` は、同じ固定版の package から取り出した物で、照合してから置く。

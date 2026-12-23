@@ -368,3 +368,67 @@ identity は host の設定から codesign に渡すだけ。引数、出力、U
 ### 再開の手順
 - 写しが要る時は `zsh ~/r10-etest-stage/r10-etest.sh up` で作り直す。他は 1 つ上の追記の「再開の手順」と同じ。
 - branch: `r10-remote-signing`、worktree: `.scratch/r20/wt-r10`。
+
+## 2026-12-23 21:30 追記: 必要時起動の署名（#21、SB-A）の契約固定と基点の整備（最新。作業は継続中）
+
+対象: agent-hand/superbash#21（親 #10）。worktree `.scratch/r21/wt-a`、branch `feat/sb-a-contract`、統合先 `feat/r10-on-demand`（SB-A だけが操作）。基点 `b5704cb0`。
+
+### 実施内容
+
+- 基点から `feat/r10-on-demand`・`feat/sb-a-contract` を作成（remote に新規追加）。
+- 共通契約 `docs/on-demand-signing.md` を固定（`96117c2`、entry 名の訂正 `edce6fb`）。#22・#23・#24 に通知。
+- `tools/*/dist` 6 file を作り直し（`4d69b2e`）。
+- 基点・配備の差分の記録 `docs/on-demand-inventory.md` を追加（1.1 は Sonnet の棚卸しを SB-A が主要値を確かめ直して反映。棚卸しの原文は `.scratch/r21/inventory-1.1.md`）。
+- #21 で Sam へ、正規の配布経路とプレリリース作成の承認を確認依頼。
+
+### 確認できた事実
+
+- main の中身は基点に全部入っている。版は main・基点・r20 とも 0.9.0。
+- npm に `superbash-bantou` は無く（E404）、tag・release は 0 件。`github:…#<commit>` の pack は fresh cache 2 回で同じ物になった。
+- 基点の CI は dist の差分（コメントの path）で失敗していた。`4d69b2e` の手元の結果は、作り直しの差分なし、tests 179・pass 178・fail 0・skipped 1。
+
+### 未実施・未検証
+
+- `4d69b2e` 以降の CI の合否（追記の時点で queued）。
+- タスク 3（B/C/D の PR のレビュー・統合・fresh pack/install）: PR 待ちで未着手。
+- タスク 4（版上げ・プレリリース・D への固定 ref と integrity の受け渡し）: Sam の回答待ちで未着手。tag・release・publish は作っていない。
+- mac200 の実機は見ていない（記録だけ）。
+
+### 再開の手順
+
+1. #21 の Sam の回答、#22〜#24 のコメントと `feat/r10-on-demand` 宛ての PR を確認する。
+2. `gh run list -R agent-hand/superbash-bantou --branch feat/r10-on-demand` で CI の合否を確認する。
+3. PR ごとに独立してレビューし、`.scratch/r21/wt-a` で `npm ci` → `npm run build` → `git diff --exit-code` → `node --test` を通してから統合する。dist と版は SB-A が作り直す。
+4. 承認の後に版を上げ、tag・prerelease を作り、commit の完全な ID・sha256・sha512 を #22 へ渡す。
+
+## 2026-12-23 21:55 追記: 配布経路の確定、SB-D の先行レビュー、不安定な test の証拠（#21、SB-A。最新。作業は継続中）
+
+上の 21:30 の節より後の状態。worktree `.scratch/r21/wt-a`、branch `feat/sb-a-contract`、統合先 `feat/r10-on-demand`（どちらも `55d9b58` にこの追記を足した所）。
+
+### 実施内容
+
+- Sam の回答（#21、12:34Z）を契約 `docs/on-demand-signing.md` 6 章へ反映（`55d9b58`）。
+- SB-D の `feat/sb-d-deploy` を検証用の detached worktree `.scratch/r21/review-d` で先行レビュー（`a85c1ff` → `bdb78b8` → `a6c4ae5` → `6897fe6`）。結果は #22 に記載。SB-D の branch へは書き込んでいない。
+- 不安定な test の証拠を #23 へ渡した（SB-C の担当の file なので SB-A は直していない）。
+
+### 確認できた事実
+
+- 配布経路: tag `v0.10.0-rc.1` と GitHub Release に、commit の完全な ID の固定取得を組み合わせる。npm への publish はしない。プレリリースの作成は、全 test・独立レビュー・秘密や非公開成果物の混入なしを確かめた後に可（Sam、#21）。
+- tag・release は 0 件のまま（作っていない）。
+- `a6c4ae5`: `npm ci` → build → dist の差分なし、tests 196・pass 195・fail 0・skipped 1、`ops/sb-d` の外の変更 0、pack に `ops/` は入らない。`6897fe6` はそこから `ops/sb-d/HANDOFF.md` だけの変更。
+- `tests/release-daemon.test.js:536` の `download-served` の確認が、CPU 負荷つきの繰り返しで 26 回中 3 回・45 回中 1 回失敗する。失敗した回は `serveDownload` の `pipeline` が `ERR_STREAM_PREMATURE_CLOSE` で落ち、監査が `download-aborted` になる。`receiver.ts` とこの test は基点と同じ中身。CI の linux は `55d9b58` で 1 回これで失敗した。
+
+### 未実施・未検証
+
+- 上の不安定な test の修正（SB-C へ依頼中。原因の見立ては未検証）。
+- SB-B・SB-C の PR は未着（remote に branch も無い。手元の worktree `.scratch/sb-b/wt`・`.scratch/sb-c/wt` で作業中）。レビュー・統合・fresh pack/install は未着手。
+- 版上げ・tag・Release・#22 への固定 ref と integrity の受け渡しは未着手。
+- CI の macos は queued のままで、合否を一度も見ていない。
+- SB-D の Q1（LAN の旧入口）は Sam が確認中。mac200 の切替・隔離 worker の試験は未実施（SB-D）。
+
+### 再開の手順
+
+1. #21〜#24 の新しいコメント、`git ls-remote --heads origin`、`gh pr list -R agent-hand/superbash-bantou` を確認する。
+2. SB-B・SB-C の PR ごとに、`.scratch/r21` の下へ detached worktree を作り、担当の範囲の外の変更・dist と版の変更が無い事、`npm ci` → `npm run build` → `git diff --exit-code` → `node --test`、秘密の検索を確かめる。`tests/release-daemon.test.js` は CPU 負荷 4 本つきで 40 回以上繰り返す。
+3. `feat/r10-on-demand` へ統合し、SB-A が dist を作り直す。その後に SB-D の PR を受け取る。
+4. `package.json` と `.manifest/toolconfig.json` の版を `0.10.0-rc.1` にし、fresh cache で 2 回 pack して同じ物になる事を確かめてから、tag `v0.10.0-rc.1` と prerelease を作る。commit の完全な ID・sha256・sha512 を #22 へ書く。
